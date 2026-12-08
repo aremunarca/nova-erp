@@ -1,0 +1,288 @@
+datasource db {
+  provider = "mysql"
+}
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+enum ProductType {
+  GOODS
+  RAW_MATERIAL
+  RECIPE
+  SERVICE
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  TRANSFER
+}
+
+enum PaymentCurrency {
+  VES
+  USD
+}
+
+enum InventoryMovementType {
+  IN
+  OUT
+  TRANSFER
+  PRODUCTION
+}
+
+enum SalePaymentCondition {
+  CASH
+  CREDIT
+}
+
+enum PendingAccountStatus {
+  PENDING
+  PARTIAL
+  PAID
+}
+
+enum PendingAccountType {
+  RECEIVABLE
+  PAYABLE
+}
+
+enum BankAccountType {
+  CHECKING
+  SAVINGS
+  CASH
+  DIGITAL
+}
+
+enum BankMovementType {
+  IN
+  OUT
+  TRANSFER_IN
+  TRANSFER_OUT
+}
+
+model Customer {
+  id         String   @id @default(cuid()) @db.VarChar(30)
+  name       String   @db.VarChar(160)
+  documentId String?  @unique @db.VarChar(32)
+  phone      String?  @db.VarChar(40)
+  email      String?  @unique @db.VarChar(191)
+  address    String?  @db.VarChar(255)
+  active          Boolean          @default(true)
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  sales           Sale[]
+  pendingAccounts PendingAccount[]
+
+  @@index([name])
+  @@index([active, createdAt])
+  @@map("customers")
+}
+
+model Product {
+  id               String              @id @default(cuid()) @db.VarChar(30)
+  sku              String?             @unique @db.VarChar(80)
+  name             String              @db.VarChar(160)
+  category         String?             @db.VarChar(100)
+  location         String?             @db.VarChar(100)
+  type             ProductType         @default(GOODS)
+  unit             String              @default("Und.") @db.VarChar(24)
+  costUsd          Decimal             @default(0) @db.Decimal(14, 6)
+  priceUsd         Decimal             @db.Decimal(14, 6)
+  stock            Decimal             @default(0) @db.Decimal(14, 3)
+  active           Boolean             @default(true)
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+  sales            SaleItem[]
+  movements        InventoryMovement[]
+  recipeComponents RecipeComponent[]   @relation("RecipeProduct")
+  usedInRecipes    RecipeComponent[]   @relation("RecipeIngredient")
+
+  @@index([active, category, name])
+  @@index([active, location])
+  @@map("products")
+}
+
+model Sale {
+  id                 String              @id @default(cuid()) @db.VarChar(30)
+  number             Int                 @unique @default(autoincrement())
+  customerId         String?             @db.VarChar(30)
+  channel            String               @default("Principal") @db.VarChar(60)
+  paymentCondition   SalePaymentCondition @default(CASH)
+  exchangeRate       Decimal              @db.Decimal(18, 8)
+  exchangeRateDate   DateTime             @db.Date
+  totalUsd           Decimal              @db.Decimal(14, 2)
+  totalBs            Decimal              @db.Decimal(18, 2)
+  createdAt          DateTime             @default(now())
+  customer           Customer?            @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  items              SaleItem[]
+  payments           SalePayment[]
+  inventoryMovements InventoryMovement[]
+  pendingAccount     PendingAccount?
+
+  @@index([customerId, createdAt])
+  @@index([createdAt])
+  @@map("sales")
+}
+
+model SalePayment {
+  id       String          @id @default(cuid()) @db.VarChar(30)
+  saleId   String          @db.VarChar(30)
+  method   PaymentMethod
+  currency PaymentCurrency
+  amount   Decimal         @db.Decimal(18, 2)
+  sale     Sale            @relation(fields: [saleId], references: [id], onDelete: Cascade)
+
+  @@index([saleId])
+  @@map("sale_payments")
+}
+
+model SaleItem {
+  id           String   @id @default(cuid()) @db.VarChar(30)
+  saleId       String   @db.VarChar(30)
+  productId    String?  @db.VarChar(30)
+  productName  String   @db.VarChar(160)
+  sku          String?  @db.VarChar(80)
+  unit         String   @db.VarChar(24)
+  quantity     Decimal  @db.Decimal(14, 3)
+  unitPriceUsd Decimal  @db.Decimal(14, 6)
+  subtotalUsd  Decimal  @db.Decimal(14, 2)
+  subtotalBs   Decimal  @db.Decimal(18, 2)
+  sale         Sale     @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  product      Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  @@index([saleId, productId])
+  @@index([productId])
+  @@map("sale_items")
+}
+
+model RecipeComponent {
+  recipeId    String  @db.VarChar(30)
+  componentId String  @db.VarChar(30)
+  quantity    Decimal @db.Decimal(14, 3)
+  recipe      Product @relation("RecipeProduct", fields: [recipeId], references: [id], onDelete: Cascade)
+  component   Product @relation("RecipeIngredient", fields: [componentId], references: [id], onDelete: Restrict)
+
+  @@id([recipeId, componentId])
+  @@index([componentId])
+  @@map("recipe_components")
+}
+
+model InventoryMovement {
+  id           String                @id @default(cuid()) @db.VarChar(30)
+  productId    String                @db.VarChar(30)
+  saleId       String?               @db.VarChar(30)
+  type         InventoryMovementType
+  quantity     Decimal               @db.Decimal(14, 3)
+  unitCostUsd  Decimal?              @db.Decimal(14, 6)
+  fromLocation String?               @db.VarChar(100)
+  toLocation   String?               @db.VarChar(100)
+  note         String?               @db.VarChar(255)
+  createdAt    DateTime              @default(now())
+  product      Product               @relation(fields: [productId], references: [id], onDelete: Restrict)
+  sale         Sale?                 @relation(fields: [saleId], references: [id], onDelete: SetNull)
+
+  @@index([productId, createdAt])
+  @@index([saleId])
+  @@map("inventory_movements")
+}
+
+model PendingAccount {
+  id          String                  @id @default(cuid()) @db.VarChar(30)
+  number      Int                     @unique @default(autoincrement())
+  type        PendingAccountType      @default(RECEIVABLE)
+  saleId      String?                 @unique @db.VarChar(30)
+  customerId  String?                 @db.VarChar(30)
+  subjectName String?                 @db.VarChar(160)
+  status      PendingAccountStatus    @default(PENDING)
+  totalUsd    Decimal                 @db.Decimal(14, 2)
+  totalBs     Decimal                 @db.Decimal(18, 2)
+  paidUsd     Decimal                 @default(0) @db.Decimal(14, 2)
+  paidBs      Decimal                 @default(0) @db.Decimal(18, 2)
+  balanceUsd  Decimal                 @db.Decimal(14, 2)
+  balanceBs   Decimal                 @db.Decimal(18, 2)
+  dueDate     DateTime?               @db.Date
+  note        String?                 @db.VarChar(255)
+  createdAt   DateTime                @default(now())
+  updatedAt   DateTime                @updatedAt
+  sale        Sale?                   @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  customer    Customer?               @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  payments    PendingAccountPayment[]
+
+  @@index([type, status, dueDate])
+  @@index([customerId, status])
+  @@index([status, dueDate])
+  @@index([createdAt])
+  @@map("pending_accounts")
+}
+
+model PendingAccountPayment {
+  id                String          @id @default(cuid()) @db.VarChar(30)
+  pendingAccountId  String          @db.VarChar(30)
+  bankAccountId     String?         @db.VarChar(30)
+  paymentMethodName String?         @db.VarChar(80)
+  method            PaymentMethod
+  currency          PaymentCurrency
+  amount            Decimal         @db.Decimal(18, 2)
+  exchangeRate      Decimal         @db.Decimal(18, 8)
+  amountUsd         Decimal         @db.Decimal(14, 2)
+  amountBs          Decimal         @db.Decimal(18, 2)
+  note              String?         @db.VarChar(500)
+  createdAt         DateTime        @default(now())
+  pendingAccount    PendingAccount  @relation(fields: [pendingAccountId], references: [id], onDelete: Cascade)
+  bankAccount       BankAccount?    @relation(fields: [bankAccountId], references: [id], onDelete: SetNull)
+
+  @@index([pendingAccountId, createdAt])
+  @@index([bankAccountId])
+  @@map("pending_account_payments")
+}
+
+model BankAccount {
+  id                     String                  @id @default(cuid()) @db.VarChar(30)
+  name                   String                  @db.VarChar(120)
+  bankName               String                  @db.VarChar(120)
+  accountNumber          String?                 @db.VarChar(60)
+  accountType            BankAccountType         @default(CHECKING)
+  currency               PaymentCurrency         @default(VES)
+  balance                Decimal                 @default(0) @db.Decimal(18, 2)
+  active                 Boolean                 @default(true)
+  createdAt              DateTime                @default(now())
+  updatedAt              DateTime                @updatedAt
+  movements              BankMovement[]
+  paymentMethods         BankPaymentMethod[]
+  pendingAccountPayments PendingAccountPayment[]
+
+  @@index([active, currency])
+  @@map("bank_accounts")
+}
+
+model BankPaymentMethod {
+  id            String      @id @default(cuid()) @db.VarChar(30)
+  bankAccountId String      @db.VarChar(30)
+  name          String      @db.VarChar(80)
+  commissionPct Decimal     @default(0) @db.Decimal(5, 2)
+  active        Boolean     @default(true)
+  createdAt     DateTime    @default(now())
+  bankAccount   BankAccount @relation(fields: [bankAccountId], references: [id], onDelete: Cascade)
+
+  @@index([bankAccountId, active])
+  @@map("bank_payment_methods")
+}
+
+model BankMovement {
+  id            String           @id @default(cuid()) @db.VarChar(30)
+  bankAccountId String           @db.VarChar(30)
+  type          BankMovementType
+  amount        Decimal          @db.Decimal(18, 2)
+  exchangeRate  Decimal?         @db.Decimal(18, 8)
+  commission    Decimal          @default(0) @db.Decimal(18, 2)
+  performedBy   String           @default("Sistema") @db.VarChar(80)
+  reference     String?          @db.VarChar(80)
+  note          String?          @db.VarChar(255)
+  createdAt     DateTime         @default(now())
+  bankAccount   BankAccount      @relation(fields: [bankAccountId], references: [id], onDelete: Cascade)
+
+  @@index([bankAccountId, createdAt])
+  @@map("bank_movements")
+}
