@@ -1,3 +1,5 @@
+import { HttpError } from "@/lib/http";
+
 export class SalesDomainError extends Error {
   constructor(
     message: string,
@@ -9,6 +11,9 @@ export class SalesDomainError extends Error {
 }
 
 export function salesApiError(error: unknown, context: string) {
+  if (error instanceof HttpError) {
+    return Response.json({ error: error.message }, { status: error.status, headers: error.headers });
+  }
   if (error instanceof SalesDomainError) {
     return Response.json({ error: error.message }, { status: error.status });
   }

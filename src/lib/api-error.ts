@@ -1,4 +1,10 @@
+import { HttpError } from "@/lib/http";
+
 export function apiError(error: unknown, context: string) {
+  if (error instanceof HttpError) {
+    return Response.json({ error: error.message }, { status: error.status, headers: error.headers });
+  }
+
   console.error(context, error);
 
   const code =

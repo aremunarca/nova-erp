@@ -1,19 +1,23 @@
 import { Prisma } from "@/generated/prisma/client";
 import { connection } from "next/server";
 import { z } from "zod";
+import { fetchBcvRate } from "@/lib/bcv-rate";
 import { databaseNotConfigured } from "@/lib/api-error";
+import { guardSession } from "@/lib/http";
 import { inventoryApiError } from "@/lib/inventory-api-error";
+import { applyInventoryPurchasePayment } from "@/lib/inventory-purchase-payment";
 import {
   inventoryProductCreateSchema,
 } from "@/lib/inventory-schema";
 import { createInventoryProduct } from "@/lib/inventory-service";
-import { prisma } from "@/lib/prisma";
+import { getRequestTenantPrisma } from "@/lib/prisma-tenant";
 
 const querySchema = z.object({
   search: z.string().trim().max(100).default(""),
   category: z.string().trim().max(100).default(""),
   location: z.string().trim().max(100).default(""),
   status: z.enum(["active", "inactive", "all"]).default("active"),
+  type: z.enum(["GOODS", "RAW_MATERIAL", "RECIPE", "SERVICE", ""]).default(""),
   page: z.coerce.number().int().min(1).default(1),
 });
 
@@ -62,6 +66,8 @@ export async function GET(request: Request) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   await connection();
   const query = querySchema.safeParse(
@@ -71,9 +77,10 @@ export async function GET(request: Request) {
     return Response.json({ error: "Los filtros enviados no son válidos." }, { status: 400 });
   }
 
-  const { search, category, location, status, page } = query.data;
+  const { search, category, location, status, type, page } = query.data;
   const where: Prisma.ProductWhereInput = {
     ...(status === "active" ? { active: true } : status === "inactive" ? { active: false } : {}),
+    ...(type && { type }),
     ...(category && { category }),
     ...(location && { location }),
     ...(search && {
@@ -82,6 +89,7 @@ export async function GET(request: Request) {
   };
 
   try {
+    const { prisma } = await getRequestTenantPrisma(request);
     const [products, total, categories, locations, activeProducts] = await Promise.all([
       prisma.product.findMany({
         where,
@@ -165,6 +173,8 @@ export async function POST(request: Request) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   let body: unknown;
   try {
@@ -181,10 +191,32 @@ export async function POST(request: Request) {
     );
   }
 
+  let bcvRate: string | null = null;
+  if (parsed.data.purchasePayment && parsed.data.purchasePayment.mode !== "NONE") {
+    try {
+      bcvRate = (await fetchBcvRate()).rate;
+    } catch {
+      bcvRate = null;
+    }
+  }
+
   try {
-    const product = await prisma.$transaction((transaction) =>
-      createInventoryProduct(transaction, parsed.data),
-    );
+    const { prisma, companyId } = await getRequestTenantPrisma(request);
+    const product = await prisma.$transaction(async (transaction) => {
+      const created = await createInventoryProduct(transaction, parsed.data, companyId);
+      if (parsed.data.type !== "SERVICE" && parsed.data.purchasePayment?.mode && parsed.data.purchasePayment.mode !== "NONE") {
+        await applyInventoryPurchasePayment(transaction, {
+          companyId,
+          productName: created.name,
+          quantity: new Prisma.Decimal(parsed.data.stock),
+          unit: created.unit,
+          unitCostUsd: new Prisma.Decimal(parsed.data.costUsd),
+          payment: parsed.data.purchasePayment,
+          bcvRate,
+        });
+      }
+      return created;
+    });
     return Response.json({ product: serializeProduct(product) }, { status: 201 });
   } catch (error) {
     return inventoryApiError(error, "POST /api/inventory failed");

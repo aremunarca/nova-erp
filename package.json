@@ -9,14 +9,18 @@
     "lint": "eslint",
     "test": "vitest run",
     "db:generate": "prisma generate",
-    "db:migrate": "prisma migrate dev"
+    "db:migrate": "prisma migrate dev",
+    "import:cxc": "node scripts/import-receivables.mjs"
   },
   "dependencies": {
+    "@node-rs/argon2": "^2.2.2",
     "@prisma/adapter-mariadb": "^7.10.1",
     "@prisma/client": "^7.10.1",
+    "jose": "^6.3.1",
     "lucide-react": "^1.89.0",
     "mariadb": "^3.5.5",
     "next": "^16.5.1",
+    "nodemailer": "^10.6.5",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "zod": "^4.6.7"

@@ -7,6 +7,19 @@ generator client {
   output   = "../src/generated/prisma"
 }
 
+// ==========================================
+// ENUMS
+// ==========================================
+
+enum Role {
+  OWNER
+  ADMIN
+  MANAGER
+  ACCOUNTANT
+  CASHIER
+  VIEWER
+}
+
 enum ProductType {
   GOODS
   RAW_MATERIAL
@@ -62,105 +75,253 @@ enum BankMovementType {
   TRANSFER_OUT
 }
 
+enum ExpenseType {
+  FIXED
+  VARIABLE
+}
+
+enum ExpenseStatus {
+  PENDING
+  PAID
+}
+
+// ==========================================
+// 1. MULTI-TENANCY & AUTENTICACIÓN
+// ==========================================
+
+model Company {
+  id                 String              @id @default(cuid()) @db.VarChar(30)
+  name               String              @db.VarChar(160)
+  taxId              String?             @unique @map("tax_id") @db.VarChar(32) // RIF / NIT
+  phone              String?             @db.VarChar(40)
+  email              String?             @db.VarChar(191)
+  address            String?             @db.VarChar(255)
+  logoUrl            String?             @map("logo_url") @db.VarChar(500)
+  baseCurrency       PaymentCurrency     @default(USD) @map("base_currency")
+  active             Boolean             @default(true)
+  createdAt          DateTime            @default(now()) @map("created_at")
+  updatedAt          DateTime            @updatedAt @map("updated_at")
+
+  // Relaciones de negocio
+  users              CompanyUser[]
+  companyRoles       CompanyRole[]
+  customers          Customer[]
+  sellers            Seller[]
+  products           Product[]
+  sales              Sale[]
+  inventoryMovements InventoryMovement[]
+  pendingAccounts    PendingAccount[]
+  bankAccounts       BankAccount[]
+  bankMovements      BankMovement[]
+  expenses           Expense[]
+
+  @@index([active])
+  @@map("companies")
+}
+
+model User {
+  id                  String               @id @default(cuid()) @db.VarChar(30)
+  email               String               @unique @db.VarChar(191)
+  passwordHash        String               @map("password_hash") @db.VarChar(255)
+  fullName            String               @map("full_name") @db.VarChar(100)
+  role                Role                 @default(VIEWER) // Rol global del sistema
+  isActive            Boolean              @default(true) @map("is_active")
+  tokenVersion        Int                  @default(0) @map("token_version")
+  activeCompanyId     String?              @map("active_company_id") @db.VarChar(30)
+  createdAt           DateTime             @default(now()) @map("created_at")
+  updatedAt           DateTime             @updatedAt @map("updated_at")
+
+  companies           CompanyUser[]
+  passwordResetTokens PasswordResetToken[]
+  refreshTokens       RefreshToken[]
+
+  @@index([isActive])
+  @@map("users")
+}
+
+model CompanyUser {
+  id            String       @id @default(cuid()) @db.VarChar(30)
+  companyId     String       @map("company_id") @db.VarChar(30)
+  userId        String       @map("user_id") @db.VarChar(30)
+  role          Role         @default(VIEWER) // Rol específico dentro de esta empresa
+  companyRoleId String?      @map("company_role_id") @db.VarChar(30)
+  isDefault     Boolean      @default(false) @map("is_default")
+  active        Boolean      @default(true)
+  createdAt     DateTime     @default(now()) @map("created_at")
+  updatedAt     DateTime     @updatedAt @map("updated_at")
+
+  company       Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  user          User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  companyRole   CompanyRole? @relation(fields: [companyRoleId], references: [id], onDelete: SetNull)
+
+  @@unique([companyId, userId])
+  @@index([userId, active])
+  @@index([companyRoleId])
+  @@map("company_users")
+}
+
+model CompanyRole {
+  id           String        @id @default(cuid()) @db.VarChar(30)
+  companyId    String        @map("company_id") @db.VarChar(30)
+  name         String        @db.VarChar(80)
+  description  String?       @db.VarChar(255)
+  sidebarItems String        @map("sidebar_items") @db.Text
+  isDefault    Boolean       @default(false) @map("is_default")
+  active       Boolean       @default(true)
+  createdAt    DateTime      @default(now()) @map("created_at")
+  updatedAt    DateTime      @updatedAt @map("updated_at")
+
+  company      Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  users        CompanyUser[]
+
+  @@unique([companyId, name])
+  @@index([companyId, active])
+  @@map("company_roles")
+}
+
+model SuperAdmin {
+  id           String              @id @default(cuid()) @db.VarChar(30)
+  email        String              @unique @db.VarChar(191)
+  passwordHash String              @map("password_hash") @db.VarChar(255)
+  fullName     String              @map("full_name") @db.VarChar(100)
+  isActive     Boolean             @default(true) @map("is_active")
+  createdAt    DateTime            @default(now()) @map("created_at")
+  updatedAt    DateTime            @updatedAt @map("updated_at")
+
+  sessions     SuperAdminSession[]
+
+  @@index([isActive])
+  @@map("super_admins")
+}
+
+model SuperAdminSession {
+  id           String     @id @default(cuid()) @db.VarChar(30)
+  superAdminId String     @map("super_admin_id") @db.VarChar(30)
+  tokenHash    String     @unique @map("token_hash") @db.VarChar(255)
+  expiresAt    DateTime   @map("expires_at")
+  revoked      Boolean    @default(false)
+  createdAt    DateTime   @default(now()) @map("created_at")
+
+  superAdmin   SuperAdmin @relation(fields: [superAdminId], references: [id], onDelete: Cascade)
+
+  @@index([superAdminId, revoked])
+  @@map("super_admin_sessions")
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid()) @db.VarChar(30)
+  userId    String   @map("user_id") @db.VarChar(30)
+  tokenHash String   @unique @map("token_hash") @db.VarChar(255)
+  userAgent String?  @map("user_agent") @db.VarChar(255)
+  ipAddress String?  @map("ip_address") @db.VarChar(45)
+  expiresAt DateTime @map("expires_at")
+  revoked   Boolean  @default(false)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revoked])
+  @@map("refresh_tokens")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid()) @db.VarChar(30)
+  userId    String    @map("user_id") @db.VarChar(30)
+  tokenHash String    @unique @map("token_hash") @db.VarChar(255)
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+// ==========================================
+// 2. DATOS MAESTROS (FILTRADOS POR EMPRESA)
+// ==========================================
+
 model Customer {
-  id         String   @id @default(cuid()) @db.VarChar(30)
-  name       String   @db.VarChar(160)
-  documentId String?  @unique @db.VarChar(32)
-  phone      String?  @db.VarChar(40)
-  email      String?  @unique @db.VarChar(191)
-  address    String?  @db.VarChar(255)
+  id              String           @id @default(cuid()) @db.VarChar(30)
+  companyId       String           @map("company_id") @db.VarChar(30)
+  code            String?          @db.VarChar(20)
+  name            String           @db.VarChar(160)
+  documentId      String?          @map("document_id") @db.VarChar(32)
+  phone           String?          @db.VarChar(40)
+  email           String?          @db.VarChar(191)
+  address         String?          @db.VarChar(255)
   active          Boolean          @default(true)
-  createdAt       DateTime         @default(now())
-  updatedAt       DateTime         @updatedAt
+  createdAt       DateTime         @default(now()) @map("created_at")
+  updatedAt       DateTime         @updatedAt @map("updated_at")
+
+  company         Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
   sales           Sale[]
   pendingAccounts PendingAccount[]
 
-  @@index([name])
-  @@index([active, createdAt])
+  @@unique([companyId, code])
+  @@unique([companyId, documentId])
+  @@unique([companyId, email])
+  @@index([companyId, name])
+  @@index([companyId, active, createdAt])
   @@map("customers")
+}
+
+model Seller {
+  id              String           @id @default(cuid()) @db.VarChar(30)
+  companyId       String           @map("company_id") @db.VarChar(30)
+  code            String?          @db.VarChar(20)
+  name            String           @db.VarChar(160)
+  phone           String?          @db.VarChar(60)
+  active          Boolean          @default(true)
+  createdAt       DateTime         @default(now()) @map("created_at")
+  updatedAt       DateTime         @updatedAt @map("updated_at")
+
+  company         Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  pendingAccounts PendingAccount[]
+
+  @@unique([companyId, code])
+  @@index([companyId, name])
+  @@index([companyId, active])
+  @@map("sellers")
 }
 
 model Product {
   id               String              @id @default(cuid()) @db.VarChar(30)
-  sku              String?             @unique @db.VarChar(80)
+  companyId        String              @map("company_id") @db.VarChar(30)
+  sku              String?             @db.VarChar(80)
   name             String              @db.VarChar(160)
   category         String?             @db.VarChar(100)
   location         String?             @db.VarChar(100)
   type             ProductType         @default(GOODS)
   unit             String              @default("Und.") @db.VarChar(24)
-  costUsd          Decimal             @default(0) @db.Decimal(14, 6)
-  priceUsd         Decimal             @db.Decimal(14, 6)
+  costUsd          Decimal             @default(0) @map("cost_usd") @db.Decimal(14, 6)
+  priceUsd         Decimal             @map("price_usd") @db.Decimal(14, 6)
   stock            Decimal             @default(0) @db.Decimal(14, 3)
+  safetyStock      Decimal             @default(0) @map("safety_stock") @db.Decimal(14, 3)
+  expiresAt        DateTime?           @map("expires_at") @db.Date
+  description      String?             @db.VarChar(500)
   active           Boolean             @default(true)
-  createdAt        DateTime            @default(now())
-  updatedAt        DateTime            @updatedAt
+  createdAt        DateTime            @default(now()) @map("created_at")
+  updatedAt        DateTime            @updatedAt @map("updated_at")
+
+  company          Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
   sales            SaleItem[]
   movements        InventoryMovement[]
   recipeComponents RecipeComponent[]   @relation("RecipeProduct")
   usedInRecipes    RecipeComponent[]   @relation("RecipeIngredient")
 
-  @@index([active, category, name])
-  @@index([active, location])
+  @@unique([companyId, sku])
+  @@index([companyId, active, category, name])
+  @@index([companyId, active, location])
   @@map("products")
 }
 
-model Sale {
-  id                 String              @id @default(cuid()) @db.VarChar(30)
-  number             Int                 @unique @default(autoincrement())
-  customerId         String?             @db.VarChar(30)
-  channel            String               @default("Principal") @db.VarChar(60)
-  paymentCondition   SalePaymentCondition @default(CASH)
-  exchangeRate       Decimal              @db.Decimal(18, 8)
-  exchangeRateDate   DateTime             @db.Date
-  totalUsd           Decimal              @db.Decimal(14, 2)
-  totalBs            Decimal              @db.Decimal(18, 2)
-  createdAt          DateTime             @default(now())
-  customer           Customer?            @relation(fields: [customerId], references: [id], onDelete: SetNull)
-  items              SaleItem[]
-  payments           SalePayment[]
-  inventoryMovements InventoryMovement[]
-  pendingAccount     PendingAccount?
-
-  @@index([customerId, createdAt])
-  @@index([createdAt])
-  @@map("sales")
-}
-
-model SalePayment {
-  id       String          @id @default(cuid()) @db.VarChar(30)
-  saleId   String          @db.VarChar(30)
-  method   PaymentMethod
-  currency PaymentCurrency
-  amount   Decimal         @db.Decimal(18, 2)
-  sale     Sale            @relation(fields: [saleId], references: [id], onDelete: Cascade)
-
-  @@index([saleId])
-  @@map("sale_payments")
-}
-
-model SaleItem {
-  id           String   @id @default(cuid()) @db.VarChar(30)
-  saleId       String   @db.VarChar(30)
-  productId    String?  @db.VarChar(30)
-  productName  String   @db.VarChar(160)
-  sku          String?  @db.VarChar(80)
-  unit         String   @db.VarChar(24)
-  quantity     Decimal  @db.Decimal(14, 3)
-  unitPriceUsd Decimal  @db.Decimal(14, 6)
-  subtotalUsd  Decimal  @db.Decimal(14, 2)
-  subtotalBs   Decimal  @db.Decimal(18, 2)
-  sale         Sale     @relation(fields: [saleId], references: [id], onDelete: Cascade)
-  product      Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
-
-  @@index([saleId, productId])
-  @@index([productId])
-  @@map("sale_items")
-}
-
 model RecipeComponent {
-  recipeId    String  @db.VarChar(30)
-  componentId String  @db.VarChar(30)
+  recipeId    String  @map("recipe_id") @db.VarChar(30)
+  componentId String  @map("component_id") @db.VarChar(30)
   quantity    Decimal @db.Decimal(14, 3)
+
   recipe      Product @relation("RecipeProduct", fields: [recipeId], references: [id], onDelete: Cascade)
   component   Product @relation("RecipeIngredient", fields: [componentId], references: [id], onDelete: Restrict)
 
@@ -169,67 +330,155 @@ model RecipeComponent {
   @@map("recipe_components")
 }
 
+// ==========================================
+// 3. VENTAS E INVENTARIO
+// ==========================================
+
+model Sale {
+  id                 String               @id @default(cuid()) @db.VarChar(30)
+  companyId          String               @map("company_id") @db.VarChar(30)
+  number             Int                  // Asignar correlativo por empresa en transacción
+  customerId         String?              @map("customer_id") @db.VarChar(30)
+  channel            String               @default("Principal") @db.VarChar(60)
+  paymentCondition   SalePaymentCondition @default(CASH) @map("payment_condition")
+  exchangeRate       Decimal              @map("exchange_rate") @db.Decimal(18, 8)
+  exchangeRateDate   DateTime             @map("exchange_rate_date") @db.Date
+  subtotalUsd        Decimal              @default(0) @map("subtotal_usd") @db.Decimal(14, 2)
+  ivaUsd             Decimal              @default(0) @map("iva_usd") @db.Decimal(14, 2)
+  igtfUsd            Decimal              @default(0) @map("igtf_usd") @db.Decimal(14, 2)
+  extraChargeUsd     Decimal              @default(0) @map("extra_charge_usd") @db.Decimal(14, 2)
+  changeUsd          Decimal              @default(0) @map("change_usd") @db.Decimal(14, 2)
+  changeBs           Decimal              @default(0) @map("change_bs") @db.Decimal(18, 2)
+  notes              String?              @db.VarChar(255)
+  totalUsd           Decimal              @map("total_usd") @db.Decimal(14, 2)
+  totalBs            Decimal              @map("total_bs") @db.Decimal(18, 2)
+  createdAt          DateTime             @default(now()) @map("created_at")
+
+  company            Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  customer           Customer?            @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  items              SaleItem[]
+  payments           SalePayment[]
+  inventoryMovements InventoryMovement[]
+  pendingAccount     PendingAccount?
+
+  @@unique([companyId, number])
+  @@index([companyId, customerId, createdAt])
+  @@index([companyId, createdAt])
+  @@map("sales")
+}
+
+model SalePayment {
+  id       String          @id @default(cuid()) @db.VarChar(30)
+  saleId   String          @map("sale_id") @db.VarChar(30)
+  method   PaymentMethod
+  currency PaymentCurrency
+  amount   Decimal         @db.Decimal(18, 2)
+
+  sale     Sale            @relation(fields: [saleId], references: [id], onDelete: Cascade)
+
+  @@index([saleId])
+  @@map("sale_payments")
+}
+
+model SaleItem {
+  id           String   @id @default(cuid()) @db.VarChar(30)
+  saleId       String   @map("sale_id") @db.VarChar(30)
+  productId    String?  @map("product_id") @db.VarChar(30)
+  productName  String   @map("product_name") @db.VarChar(160)
+  sku          String?  @db.VarChar(80)
+  unit         String   @db.VarChar(24)
+  quantity     Decimal  @db.Decimal(14, 3)
+  unitPriceUsd Decimal  @map("unit_price_usd") @db.Decimal(14, 6)
+  subtotalUsd  Decimal  @map("subtotal_usd") @db.Decimal(14, 2)
+  subtotalBs   Decimal  @map("subtotal_bs") @db.Decimal(18, 2)
+
+  sale         Sale     @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  product      Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  @@index([saleId, productId])
+  @@index([productId])
+  @@map("sale_items")
+}
+
 model InventoryMovement {
   id           String                @id @default(cuid()) @db.VarChar(30)
-  productId    String                @db.VarChar(30)
-  saleId       String?               @db.VarChar(30)
+  companyId    String                @map("company_id") @db.VarChar(30)
+  productId    String                @map("product_id") @db.VarChar(30)
+  saleId       String?               @map("sale_id") @db.VarChar(30)
   type         InventoryMovementType
   quantity     Decimal               @db.Decimal(14, 3)
-  unitCostUsd  Decimal?              @db.Decimal(14, 6)
-  fromLocation String?               @db.VarChar(100)
-  toLocation   String?               @db.VarChar(100)
+  unitCostUsd  Decimal?              @map("unit_cost_usd") @db.Decimal(14, 6)
+  fromLocation String?               @map("from_location") @db.VarChar(100)
+  toLocation   String?               @map("to_location") @db.VarChar(100)
   note         String?               @db.VarChar(255)
-  createdAt    DateTime              @default(now())
+  createdAt    DateTime              @default(now()) @map("created_at")
+
+  company      Company               @relation(fields: [companyId], references: [id], onDelete: Cascade)
   product      Product               @relation(fields: [productId], references: [id], onDelete: Restrict)
   sale         Sale?                 @relation(fields: [saleId], references: [id], onDelete: SetNull)
 
-  @@index([productId, createdAt])
+  @@index([companyId, productId, createdAt])
+  @@index([companyId, createdAt])
   @@index([saleId])
   @@map("inventory_movements")
 }
 
+// ==========================================
+// 4. CUENTAS POR COBRAR / PAGAR Y BANCOS
+// ==========================================
+
 model PendingAccount {
   id          String                  @id @default(cuid()) @db.VarChar(30)
-  number      Int                     @unique @default(autoincrement())
+  companyId   String                  @map("company_id") @db.VarChar(30)
+  number      Int                     // Asignar correlativo por empresa en transacción
   type        PendingAccountType      @default(RECEIVABLE)
-  saleId      String?                 @unique @db.VarChar(30)
-  customerId  String?                 @db.VarChar(30)
-  subjectName String?                 @db.VarChar(160)
+  saleId       String?                 @unique @map("sale_id") @db.VarChar(30)
+  customerId   String?                 @map("customer_id") @db.VarChar(30)
+  sellerId     String?                 @map("seller_id") @db.VarChar(30)
+  subjectName  String?                 @map("subject_name") @db.VarChar(160)
   status      PendingAccountStatus    @default(PENDING)
-  totalUsd    Decimal                 @db.Decimal(14, 2)
-  totalBs     Decimal                 @db.Decimal(18, 2)
-  paidUsd     Decimal                 @default(0) @db.Decimal(14, 2)
-  paidBs      Decimal                 @default(0) @db.Decimal(18, 2)
-  balanceUsd  Decimal                 @db.Decimal(14, 2)
-  balanceBs   Decimal                 @db.Decimal(18, 2)
-  dueDate     DateTime?               @db.Date
-  note        String?                 @db.VarChar(255)
-  createdAt   DateTime                @default(now())
-  updatedAt   DateTime                @updatedAt
+  totalUsd    Decimal                 @map("total_usd") @db.Decimal(14, 2)
+  totalBs     Decimal                 @map("total_bs") @db.Decimal(18, 2)
+  paidUsd     Decimal                 @default(0) @map("paid_usd") @db.Decimal(14, 2)
+  paidBs      Decimal                 @default(0) @map("paid_bs") @db.Decimal(18, 2)
+  balanceUsd  Decimal                 @map("balance_usd") @db.Decimal(14, 2)
+  balanceBs   Decimal                 @map("balance_bs") @db.Decimal(18, 2)
+  dueDate      DateTime?               @map("due_date") @db.Date
+  note         String?                 @db.VarChar(255)
+  observations String?                 @db.VarChar(500)
+  createdAt    DateTime                @default(now()) @map("created_at")
+  updatedAt   DateTime                @updatedAt @map("updated_at")
+
+  company     Company                 @relation(fields: [companyId], references: [id], onDelete: Cascade)
   sale        Sale?                   @relation(fields: [saleId], references: [id], onDelete: SetNull)
   customer    Customer?               @relation(fields: [customerId], references: [id], onDelete: Restrict)
-  payments    PendingAccountPayment[]
+  seller       Seller?                  @relation(fields: [sellerId], references: [id], onDelete: SetNull)
+  payments     PendingAccountPayment[]
+  followUps    PendingAccountFollowUp[]
 
-  @@index([type, status, dueDate])
-  @@index([customerId, status])
-  @@index([status, dueDate])
-  @@index([createdAt])
+  @@unique([companyId, number])
+  @@index([companyId, type, status, dueDate])
+  @@index([companyId, customerId, status])
+  @@index([companyId, sellerId])
+  @@index([companyId, status, dueDate])
+  @@index([companyId, createdAt])
   @@map("pending_accounts")
 }
 
 model PendingAccountPayment {
   id                String          @id @default(cuid()) @db.VarChar(30)
-  pendingAccountId  String          @db.VarChar(30)
-  bankAccountId     String?         @db.VarChar(30)
-  paymentMethodName String?         @db.VarChar(80)
+  pendingAccountId  String          @map("pending_account_id") @db.VarChar(30)
+  bankAccountId     String?         @map("bank_account_id") @db.VarChar(30)
+  paymentMethodName String?         @map("payment_method_name") @db.VarChar(80)
   method            PaymentMethod
   currency          PaymentCurrency
   amount            Decimal         @db.Decimal(18, 2)
-  exchangeRate      Decimal         @db.Decimal(18, 8)
-  amountUsd         Decimal         @db.Decimal(14, 2)
-  amountBs          Decimal         @db.Decimal(18, 2)
+  exchangeRate      Decimal         @map("exchange_rate") @db.Decimal(18, 8)
+  amountUsd         Decimal         @map("amount_usd") @db.Decimal(14, 2)
+  amountBs          Decimal         @map("amount_bs") @db.Decimal(18, 2)
   note              String?         @db.VarChar(500)
-  createdAt         DateTime        @default(now())
+  createdAt         DateTime        @default(now()) @map("created_at")
+
   pendingAccount    PendingAccount  @relation(fields: [pendingAccountId], references: [id], onDelete: Cascade)
   bankAccount       BankAccount?    @relation(fields: [bankAccountId], references: [id], onDelete: SetNull)
 
@@ -238,32 +487,53 @@ model PendingAccountPayment {
   @@map("pending_account_payments")
 }
 
+model PendingAccountFollowUp {
+  id               String         @id @default(cuid()) @db.VarChar(30)
+  pendingAccountId String         @map("pending_account_id") @db.VarChar(30)
+  userId           String?        @map("user_id") @db.VarChar(30)
+  authorName       String?        @map("author_name") @db.VarChar(120)
+  comment          String         @db.VarChar(1000)
+  channel          String         @default("NOTE") @db.VarChar(20)
+  createdAt        DateTime       @default(now()) @map("created_at")
+
+  pendingAccount   PendingAccount @relation(fields: [pendingAccountId], references: [id], onDelete: Cascade)
+
+  @@index([pendingAccountId, createdAt])
+  @@map("pending_account_follow_ups")
+}
+
 model BankAccount {
   id                     String                  @id @default(cuid()) @db.VarChar(30)
+  companyId              String                  @map("company_id") @db.VarChar(30)
   name                   String                  @db.VarChar(120)
-  bankName               String                  @db.VarChar(120)
-  accountNumber          String?                 @db.VarChar(60)
-  accountType            BankAccountType         @default(CHECKING)
+  bankName               String                  @map("bank_name") @db.VarChar(120)
+  accountNumber          String?                 @map("account_number") @db.VarChar(60)
+  accountType            BankAccountType         @default(CHECKING) @map("account_type")
   currency               PaymentCurrency         @default(VES)
   balance                Decimal                 @default(0) @db.Decimal(18, 2)
   active                 Boolean                 @default(true)
-  createdAt              DateTime                @default(now())
-  updatedAt              DateTime                @updatedAt
+  createdAt              DateTime                @default(now()) @map("created_at")
+  updatedAt              DateTime                @updatedAt @map("updated_at")
+
+  company                Company                 @relation(fields: [companyId], references: [id], onDelete: Cascade)
   movements              BankMovement[]
   paymentMethods         BankPaymentMethod[]
   pendingAccountPayments PendingAccountPayment[]
+  expenses               Expense[]
 
-  @@index([active, currency])
+  @@index([companyId, active, currency])
   @@map("bank_accounts")
 }
 
 model BankPaymentMethod {
   id            String      @id @default(cuid()) @db.VarChar(30)
-  bankAccountId String      @db.VarChar(30)
-  name          String      @db.VarChar(80)
-  commissionPct Decimal     @default(0) @db.Decimal(5, 2)
-  active        Boolean     @default(true)
-  createdAt     DateTime    @default(now())
+  bankAccountId String      @map("bank_account_id") @db.VarChar(30)
+  name             String      @db.VarChar(80)
+  commissionPct    Decimal     @default(0) @map("commission_pct") @db.Decimal(5, 2)
+  outCommissionPct Decimal     @default(0) @map("out_commission_pct") @db.Decimal(5, 2)
+  active           Boolean     @default(true)
+  createdAt     DateTime    @default(now()) @map("created_at")
+
   bankAccount   BankAccount @relation(fields: [bankAccountId], references: [id], onDelete: Cascade)
 
   @@index([bankAccountId, active])
@@ -272,17 +542,45 @@ model BankPaymentMethod {
 
 model BankMovement {
   id            String           @id @default(cuid()) @db.VarChar(30)
-  bankAccountId String           @db.VarChar(30)
+  companyId     String           @map("company_id") @db.VarChar(30)
+  bankAccountId String           @map("bank_account_id") @db.VarChar(30)
   type          BankMovementType
   amount        Decimal          @db.Decimal(18, 2)
-  exchangeRate  Decimal?         @db.Decimal(18, 8)
+  exchangeRate  Decimal?         @map("exchange_rate") @db.Decimal(18, 8)
   commission    Decimal          @default(0) @db.Decimal(18, 2)
-  performedBy   String           @default("Sistema") @db.VarChar(80)
+  performedBy   String           @default("Sistema") @map("performed_by") @db.VarChar(80)
   reference     String?          @db.VarChar(80)
   note          String?          @db.VarChar(255)
-  createdAt     DateTime         @default(now())
+  createdAt     DateTime         @default(now()) @map("created_at")
+
+  company       Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
   bankAccount   BankAccount      @relation(fields: [bankAccountId], references: [id], onDelete: Cascade)
 
-  @@index([bankAccountId, createdAt])
+  @@index([companyId, bankAccountId, createdAt])
+  @@index([companyId, createdAt])
   @@map("bank_movements")
+}
+
+model Expense {
+  id            String        @id @default(cuid()) @db.VarChar(30)
+  companyId     String        @map("company_id") @db.VarChar(30)
+  bankAccountId String?       @map("bank_account_id") @db.VarChar(30)
+  type          ExpenseType   @default(VARIABLE)
+  status        ExpenseStatus @default(PAID)
+  name          String        @db.VarChar(160)
+  description   String?       @db.VarChar(255)
+  amountUsd     Decimal       @map("amount_usd") @db.Decimal(14, 2)
+  paidUsd       Decimal       @default(0) @map("paid_usd") @db.Decimal(14, 2)
+  paymentDay    Int?          @map("payment_day")
+  expenseDate   DateTime      @default(now()) @map("expense_date")
+  dueDate       DateTime?     @map("due_date") @db.Date
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+
+  company       Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  bankAccount   BankAccount?  @relation(fields: [bankAccountId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, type, expenseDate])
+  @@index([companyId, expenseDate])
+  @@map("expenses")
 }

@@ -6,12 +6,17 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  MessageCircle,
+  MessageSquareText,
   Plus,
   Search,
   Wallet,
   X,
 } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState, type FormEvent } from "react";
+import { SearchableSelect } from "@/components/searchable-select";
+import { ExchangeRateSelect } from "@/components/exchange-rate-select";
+import { buildPendingAccountWhatsappMessage, buildWhatsappUrl } from "@/lib/whatsapp";
 
 type PendingType = "PAYABLE" | "RECEIVABLE";
 type Currency = "USD" | "VES";
@@ -39,6 +44,14 @@ type AccountPayment = {
   createdAt: string;
 };
 
+type AccountFollowUp = {
+  id: string;
+  authorName: string | null;
+  comment: string;
+  channel: string;
+  createdAt: string;
+};
+
 type PendingAccount = {
   id: string;
   number: number;
@@ -56,10 +69,13 @@ type PendingAccount = {
   balanceBs: string;
   dueDate: string | null;
   note: string | null;
+  observations: string | null;
   createdAt: string;
   customer: { id: string; name: string; documentId: string | null; phone: string | null } | null;
+  seller: { id: string; code: string | null; name: string; phone: string | null } | null;
   sale: { id: string; number: number; paymentCondition: string; createdAt: string } | null;
   payments: AccountPayment[];
+  followUps: AccountFollowUp[];
 };
 
 type SubjectGroup = {
@@ -95,6 +111,7 @@ function formatRemaining(days: number | null, overdue: boolean) {
 export function PendingAccountsModule() {
   const [tab, setTab] = useState<PendingType>("RECEIVABLE");
   const [hideZero, setHideZero] = useState(true);
+  const [statusFilter, setStatusFilter] = useState<"PENDING" | "PAID" | "ALL">("PENDING");
   const [q, setQ] = useState("");
   const [accounts, setAccounts] = useState<PendingAccount[]>([]);
   const [totalBalanceUsd, setTotalBalanceUsd] = useState("0.00");
@@ -126,17 +143,24 @@ export function PendingAccountsModule() {
     totalUsd: "",
     dueDate: "",
     note: "",
+    observations: "",
   });
   const [savingCreate, setSavingCreate] = useState(false);
 
   // Modal Historial de una cuenta
   const [historyAccount, setHistoryAccount] = useState<PendingAccount | null>(null);
 
+  // Modal Seguimiento de una cuenta
+  const [followUpAccount, setFollowUpAccount] = useState<PendingAccount | null>(null);
+  const [followUpComment, setFollowUpComment] = useState("");
+  const [savingFollowUp, setSavingFollowUp] = useState(false);
+
   useEffect(() => {
     const controller = new AbortController();
     const params = new URLSearchParams({
       type: tab,
       hideZero: String(hideZero),
+      status: statusFilter,
     });
     if (q.trim()) params.set("q", q.trim());
 
@@ -164,7 +188,7 @@ export function PendingAccountsModule() {
       });
 
     return () => controller.abort();
-  }, [tab, hideZero, q, reloadToken]);
+  }, [tab, hideZero, statusFilter, q, reloadToken]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -173,7 +197,7 @@ export function PendingAccountsModule() {
       .then((data) => {
         if (!controller.signal.aborted) setBankMethods(data.methods ?? []);
       })
-      .catch(() => {});
+      .catch(() => { });
     return () => controller.abort();
   }, [reloadToken]);
 
@@ -281,6 +305,7 @@ export function PendingAccountsModule() {
       totalUsd: "",
       dueDate: "",
       note: "",
+      observations: "",
     });
     setCreateOpen(true);
     if (!customers.length) {
@@ -308,6 +333,7 @@ export function PendingAccountsModule() {
           totalUsd: Number(createForm.totalUsd),
           dueDate: createForm.dueDate || null,
           note: createForm.note || null,
+          observations: createForm.observations || null,
         }),
       });
       const data = await res.json();
@@ -323,8 +349,75 @@ export function PendingAccountsModule() {
     }
   };
 
+  const openFollowUpModal = (acc: PendingAccount) => {
+    setFollowUpAccount(acc);
+    setFollowUpComment("");
+    setError(null);
+  };
+
+  const submitFollowUp = async (channel: "NOTE" | "WHATSAPP", targetAccount?: PendingAccount) => {
+    const account = targetAccount ?? followUpAccount;
+    if (!account || savingFollowUp) return;
+    const trimmed = targetAccount ? "" : followUpComment.trim();
+    if (channel === "NOTE" && !trimmed) {
+      setError("Escribe un comentario para registrar el seguimiento.");
+      return;
+    }
+
+    if (channel === "WHATSAPP") {
+      const msg = buildPendingAccountWhatsappMessage({
+        customerName: account.subjectLabel,
+        accountNumber: account.number,
+        balanceUsd: account.balanceUsd,
+        dueDate: account.dueDate,
+        customComment: trimmed || null,
+      });
+      const waUrl = buildWhatsappUrl(account.customer?.phone, msg);
+      if (!waUrl) {
+        setError("El cliente no tiene un número de teléfono válido para WhatsApp.");
+        return;
+      }
+      window.open(waUrl, "_blank", "noopener,noreferrer");
+    }
+
+    setSavingFollowUp(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/pending-accounts/${account.id}/follow-ups`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          comment: trimmed || "Recordatorio de cobro enviado por WhatsApp",
+          channel,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "No se pudo registrar el seguimiento.");
+
+      const createdFollowUp = data.followUp as AccountFollowUp;
+      setFollowUpAccount((prev) =>
+        prev && prev.id === account.id
+          ? { ...prev, followUps: [createdFollowUp, ...prev.followUps] }
+          : prev,
+      );
+      if (!targetAccount) {
+        setFollowUpComment("");
+      }
+      setReloadToken((n) => n + 1);
+      showSuccess(
+        channel === "WHATSAPP"
+          ? "WhatsApp abierto y seguimiento registrado"
+          : "Comentario de seguimiento guardado",
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error al guardar el seguimiento.");
+    } finally {
+      setSavingFollowUp(false);
+    }
+  };
+
   const downloadCsv = () => {
-    const header = ["Cuenta", "Tipo", "Asunto", "Total USD", "Abonado USD", "Saldo USD", "Vencimiento", "Estado"];
+    const header = ["Cuenta", "Tipo", "Asunto", "Total USD", "Abonado USD", "Saldo USD", "Vencimiento", "Observaciones", "Estado"];
     const rows = accounts.map((a) => [
       `#${a.number}`,
       a.type === "RECEIVABLE" ? "Por cobrar" : "Por pagar",
@@ -333,6 +426,7 @@ export function PendingAccountsModule() {
       a.paidUsd,
       a.balanceUsd,
       a.dueDate ?? "",
+      a.observations ?? "",
       a.overdue ? "Expirado" : a.status,
     ]);
     const csv = [header, ...rows]
@@ -403,7 +497,11 @@ export function PendingAccountsModule() {
           <button
             aria-checked={hideZero}
             className={`pending-switch ${hideZero ? "on" : ""}`}
-            onClick={() => setHideZero((v) => !v)}
+            onClick={() => {
+              const next = !hideZero;
+              setHideZero(next);
+              setStatusFilter(next ? "PENDING" : "ALL");
+            }}
             role="switch"
             type="button"
           />
@@ -435,6 +533,24 @@ export function PendingAccountsModule() {
             />
           </div>
 
+          <div style={{ minWidth: "190px" }}>
+            <SearchableSelect
+              ariaLabel="Filtrar por estado"
+              onChange={(val) => {
+                const next = (val || "PENDING") as "PENDING" | "PAID" | "ALL";
+                setStatusFilter(next);
+                setHideZero(next === "PENDING");
+              }}
+              options={[
+                { value: "PENDING", label: "Estado: Pendiente" },
+                { value: "PAID", label: "Estado: Pagado" },
+                { value: "ALL", label: "Estado: Todos" },
+              ]}
+              searchPlaceholder="Buscar estado..."
+              value={statusFilter}
+            />
+          </div>
+
           <div className="inventory-summary-chip">
             <span>Total:</span>
             <strong>{formatUsd(totalBalanceUsd)}</strong>
@@ -448,7 +564,7 @@ export function PendingAccountsModule() {
                 <th>Asunto</th>
                 <th>Cuentas pendientes</th>
                 <th>{isReceivable ? "Por cobrar" : "Por pagar"}</th>
-                <th>Días restantes</th>
+                {/*<th>Días restantes</th> */}
                 <th style={{ textAlign: "right" }}>{isReceivable ? "Cobro" : "Pago"}</th>
               </tr>
             </thead>
@@ -485,9 +601,9 @@ export function PendingAccountsModule() {
                         </td>
                         <td>{g.count}</td>
                         <td><strong>{formatUsd(g.totalBalanceUsd)}</strong></td>
-                        <td className={g.anyOverdue ? "pending-expired" : ""}>
+                        {/*<td className={g.anyOverdue ? "pending-expired" : ""}>
                           {formatRemaining(g.minDays, g.anyOverdue)}
-                        </td>
+                        </td>*/}
                         <td style={{ textAlign: "right" }}>
                           {openIds.length > 0 ? (
                             <button
@@ -515,6 +631,7 @@ export function PendingAccountsModule() {
                                   <th>Abonado</th>
                                   <th>Saldo</th>
                                   <th>Vencimiento</th>
+                                  <th>Observaciones</th>
                                   <th style={{ textAlign: "right" }}>Acciones</th>
                                 </tr>
                               </thead>
@@ -532,7 +649,44 @@ export function PendingAccountsModule() {
                                     <td className={acc.overdue ? "pending-expired" : ""}>
                                       {acc.dueDate ? formatDate(acc.dueDate) : "Sin fecha"}
                                     </td>
-                                    <td style={{ textAlign: "right" }}>
+                                    <td>{acc.observations || "—"}</td>
+                                    <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                                      {(() => {
+                                        const canWa = Boolean(buildWhatsappUrl(acc.customer?.phone, "test"));
+                                        return (
+                                          <button
+                                            className="button-primary"
+                                            disabled={!canWa || savingFollowUp}
+                                            onClick={() => void submitFollowUp("WHATSAPP", acc)}
+                                            style={{
+                                              marginRight: "6px",
+                                              minHeight: "30px",
+                                              padding: "0 10px",
+                                              fontSize: "11px",
+                                              background: canWa ? "#25D366" : "#d8d5de",
+                                              borderColor: canWa ? "#25D366" : "#d8d5de",
+                                              color: canWa ? "#ffffff" : "#6c6775",
+                                              cursor: canWa ? "pointer" : "not-allowed",
+                                            }}
+                                            title={
+                                              canWa
+                                                ? `Enviar WhatsApp a ${acc.customer?.phone}`
+                                                : "El cliente no tiene teléfono registrado"
+                                            }
+                                            type="button"
+                                          >
+                                            <MessageCircle size={13} /> WhatsApp
+                                          </button>
+                                        );
+                                      })()}
+                                      <button
+                                        className="button-secondary"
+                                        onClick={() => openFollowUpModal(acc)}
+                                        style={{ marginRight: "6px", minHeight: "30px", padding: "0 10px", fontSize: "11px" }}
+                                        type="button"
+                                      >
+                                        <MessageSquareText size={13} /> Seguimiento ({acc.followUps.length})
+                                      </button>
                                       <button
                                         className="button-secondary"
                                         onClick={() => setHistoryAccount(acc)}
@@ -610,26 +764,25 @@ export function PendingAccountsModule() {
                       }}
                     >
                       <div className="form-field">
-                        <label>
+                        <span style={{ fontSize: "12px", fontWeight: 650, color: "#5e5966" }}>
                           Método de pago
-                          <select
-                            required
-                            value={line.selectedMethodKey}
-                            onChange={(e) => {
-                              const key = e.target.value;
-                              setSettleLines((prev) =>
-                                prev.map((l, i) => (i === idx ? { ...l, selectedMethodKey: key } : l)),
-                              );
-                            }}
-                          >
-                            <option value="">Seleccione...</option>
-                            {methodOptions.map((opt) => (
-                              <option key={opt.key} value={opt.key}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
+                        </span>
+                        <SearchableSelect
+                          ariaLabel="Método de pago"
+                          onChange={(key) => {
+                            setSettleLines((prev) =>
+                              prev.map((l, i) => (i === idx ? { ...l, selectedMethodKey: key } : l)),
+                            );
+                          }}
+                          options={[
+                            { value: "", label: "Seleccione..." },
+                            ...methodOptions.map((opt) => ({ value: opt.key, label: opt.label })),
+                          ]}
+                          placeholder="Seleccione..."
+                          required
+                          searchPlaceholder="Buscar método..."
+                          value={line.selectedMethodKey}
+                        />
                       </div>
                       <div className="form-field">
                         <label>
@@ -656,7 +809,11 @@ export function PendingAccountsModule() {
                           <div className="form-field">
                             <label>
                               Tasa de cambio (Bs./$)
-                              <input readOnly type="text" value={bcvRate ? Number(bcvRate).toFixed(2) : "—"} />
+                              <ExchangeRateSelect
+                                ariaLabel="Tasa de cambio (Bs./$)"
+                                value={bcvRate ?? ""}
+                                onChange={(val) => setBcvRate(val)}
+                              />
                             </label>
                           </div>
                           <div className="form-field">
@@ -741,35 +898,41 @@ export function PendingAccountsModule() {
             <form onSubmit={submitCreate}>
               <div className="dialog-body form-grid">
                 <div className="form-field full">
-                  <label>
+                  <span style={{ fontSize: "12px", fontWeight: 650, color: "#5e5966" }}>
                     Tipo de cuenta
-                    <select
-                      value={createForm.type}
-                      onChange={(e) => setCreateForm((f) => ({ ...f, type: e.target.value as PendingType }))}
-                    >
-                      <option value="RECEIVABLE">Cuenta por cobrar (Cliente)</option>
-                      <option value="PAYABLE">Cuenta por pagar (Proveedor / Personal)</option>
-                    </select>
-                  </label>
+                  </span>
+                  <SearchableSelect
+                    ariaLabel="Tipo de cuenta"
+                    onChange={(val) => setCreateForm((f) => ({ ...f, type: val as PendingType }))}
+                    options={[
+                      { value: "RECEIVABLE", label: "Cuenta por cobrar (Cliente)" },
+                      { value: "PAYABLE", label: "Cuenta por pagar (Proveedor / Personal)" },
+                    ]}
+                    searchPlaceholder="Buscar tipo..."
+                    value={createForm.type}
+                  />
                 </div>
 
                 {createForm.type === "RECEIVABLE" ? (
                   <div className="form-field full">
-                    <label>
+                    <span style={{ fontSize: "12px", fontWeight: 650, color: "#5e5966" }}>
                       Cliente
-                      <select
-                        required
-                        value={createForm.customerId}
-                        onChange={(e) => setCreateForm((f) => ({ ...f, customerId: e.target.value }))}
-                      >
-                        <option value="">Selecciona un cliente...</option>
-                        {customers.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.name} {c.documentId ? `(${c.documentId})` : ""}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                    </span>
+                    <SearchableSelect
+                      ariaLabel="Cliente"
+                      onChange={(val) => setCreateForm((f) => ({ ...f, customerId: val }))}
+                      options={[
+                        { value: "", label: "Selecciona un cliente..." },
+                        ...customers.map((c) => ({
+                          value: c.id,
+                          label: `${c.name}${c.documentId ? ` (${c.documentId})` : ""}`,
+                        })),
+                      ]}
+                      placeholder="Selecciona un cliente..."
+                      required
+                      searchPlaceholder="Buscar por nombre o cédula..."
+                      value={createForm.customerId}
+                    />
                   </div>
                 ) : (
                   <div className="form-field full">
@@ -819,6 +982,20 @@ export function PendingAccountsModule() {
                     />
                   </label>
                 </div>
+                <div className="form-field full">
+                  <label>
+                    Observaciones (opcional)
+                    <textarea
+                      maxLength={500}
+                      placeholder="Ingrese observaciones, referencias o detalles adicionales..."
+                      value={createForm.observations}
+                      onChange={(e) => setCreateForm((f) => ({ ...f, observations: e.target.value }))}
+                    />
+                  </label>
+                  <small style={{ textAlign: "right", color: "#9894a0", fontSize: "10px" }}>
+                    {createForm.observations.length}/500
+                  </small>
+                </div>
               </div>
               <div className="dialog-actions">
                 <button className="button-secondary" onClick={() => setCreateOpen(false)} type="button">Cancelar</button>
@@ -839,6 +1016,11 @@ export function PendingAccountsModule() {
               <div>
                 <h2>Historial · Cuenta #{historyAccount.number}</h2>
                 <p>{historyAccount.subjectLabel}</p>
+                {historyAccount.observations && (
+                  <p style={{ marginTop: "4px", fontSize: "12px", color: "#5e5966" }}>
+                    <strong>Observaciones:</strong> {historyAccount.observations}
+                  </p>
+                )}
               </div>
               <button className="icon-button" onClick={() => setHistoryAccount(null)} type="button">
                 <X size={18} />
@@ -880,6 +1062,119 @@ export function PendingAccountsModule() {
           </section>
         </div>
       )}
+
+      {/* Modal: Seguimiento de cuenta (comentarios y WhatsApp) */}
+      {followUpAccount && (() => {
+        const customerPhone = followUpAccount.customer?.phone ?? null;
+        const canWhatsapp = Boolean(buildWhatsappUrl(customerPhone, "test"));
+
+        return (
+          <div className="dialog-backdrop">
+            <section aria-modal="true" className="dialog wide" role="dialog">
+              <div className="dialog-header">
+                <div>
+                  <h2>Seguimiento · Cuenta #{followUpAccount.number}</h2>
+                  <p>
+                    {followUpAccount.subjectLabel} · Saldo: <strong>{formatUsd(followUpAccount.balanceUsd)}</strong>
+                  </p>
+                  <p style={{ marginTop: "4px", fontSize: "12px", color: "#5e5966" }}>
+                    {customerPhone
+                      ? `Teléfono registrado: ${customerPhone}`
+                      : "Este cliente no tiene teléfono registrado."}
+                  </p>
+                </div>
+                <button className="icon-button" onClick={() => setFollowUpAccount(null)} type="button">
+                  <X size={18} />
+                </button>
+              </div>
+              <div className="dialog-body">
+                <div className="form-field full" style={{ marginBottom: "14px" }}>
+                  <label>
+                    Nuevo comentario / gestión de cobranza
+                    <textarea
+                      maxLength={1000}
+                      placeholder="Registra llamadas, acuerdos de pago o mensajes enviados..."
+                      value={followUpComment}
+                      onChange={(e) => setFollowUpComment(e.target.value)}
+                    />
+                  </label>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "8px", gap: "8px", flexWrap: "wrap" }}>
+                    <small style={{ color: "#9894a0", fontSize: "10px" }}>
+                      {followUpComment.length}/1000
+                    </small>
+                    <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                      <button
+                        className="button-primary"
+                        disabled={!canWhatsapp || savingFollowUp}
+                        onClick={() => void submitFollowUp("WHATSAPP")}
+                        style={{
+                          background: canWhatsapp ? "#25D366" : "#d8d5de",
+                          borderColor: canWhatsapp ? "#25D366" : "#d8d5de",
+                          color: canWhatsapp ? "#ffffff" : "#6c6775",
+                          cursor: canWhatsapp ? "pointer" : "not-allowed",
+                        }}
+                        title={
+                          canWhatsapp
+                            ? `Enviar WhatsApp a ${customerPhone}`
+                            : "El cliente no tiene teléfono registrado"
+                        }
+                        type="button"
+                      >
+                        <MessageCircle size={15} />
+                        {savingFollowUp ? "Enviando..." : "Enviar WhatsApp"}
+                      </button>
+                      <button
+                        className="button-primary"
+                        disabled={savingFollowUp || !followUpComment.trim()}
+                        onClick={() => void submitFollowUp("NOTE")}
+                        type="button"
+                      >
+                        {savingFollowUp ? "Guardando..." : "Guardar comentario"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {followUpAccount.followUps.length === 0 ? (
+                  <p className="table-empty">Esta cuenta aún no tiene comentarios de seguimiento.</p>
+                ) : (
+                  <div className="table-scroll">
+                    <table className="pending-subtable">
+                      <thead>
+                        <tr>
+                          <th>Fecha</th>
+                          <th>Canal</th>
+                          <th>Usuario</th>
+                          <th>Comentario</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {followUpAccount.followUps.map((f) => (
+                          <tr key={f.id}>
+                            <td>{formatDate(f.createdAt)}</td>
+                            <td>
+                              <span className={`status-pill ${f.channel === "WHATSAPP" ? "active" : ""}`}>
+                                {f.channel === "WHATSAPP" ? "WhatsApp" : "Nota"}
+                              </span>
+                            </td>
+                            <td>{f.authorName || "Usuario"}</td>
+                            <td>{f.comment}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+              <div className="dialog-actions">
+                <button className="button-secondary" onClick={() => setFollowUpAccount(null)} type="button">
+                  Cerrar
+                </button>
+              </div>
+            </section>
+          </div>
+        );
+      })()}
     </section>
   );
 }

@@ -1,21 +1,29 @@
 import { Prisma } from "@/generated/prisma/client";
 import { databaseNotConfigured } from "@/lib/api-error";
+import { guardSession } from "@/lib/http";
 import { fetchBcvRate } from "@/lib/bcv-rate";
 import { pendingAccountCreateSchema } from "@/lib/pending-accounts-schema";
-import { prisma } from "@/lib/prisma";
+import { getRequestTenantPrisma } from "@/lib/prisma-tenant";
 
 export async function GET(request: Request) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   const sp = new URL(request.url).searchParams;
   const type = sp.get("type") === "PAYABLE" ? "PAYABLE" : "RECEIVABLE";
   const hideZero = sp.get("hideZero") !== "false";
+  const statusParam = sp.get("status");
   const q = (sp.get("q") ?? "").trim();
 
   const where: Prisma.PendingAccountWhereInput = { type };
-  if (hideZero) {
+  if (statusParam === "PAID") {
+    where.status = "PAID";
+  } else if (statusParam === "PENDING") {
+    where.status = { in: ["PENDING", "PARTIAL"] };
+  } else if (statusParam !== "ALL" && hideZero) {
     where.status = { in: ["PENDING", "PARTIAL"] };
   }
 
@@ -24,6 +32,7 @@ export async function GET(request: Request) {
     where.OR = [
       { subjectName: { contains: q } },
       { note: { contains: q } },
+      { observations: { contains: q } },
       { customer: { name: { contains: q } } },
       { customer: { documentId: { contains: q } } },
       ...(num !== null ? [{ number: num }, { sale: { number: num } }] : []),
@@ -41,12 +50,15 @@ export async function GET(request: Request) {
   }
 
   try {
+    const { prisma } = await getRequestTenantPrisma(request);
     const accounts = await prisma.pendingAccount.findMany({
       where,
       include: {
         customer: { select: { id: true, name: true, documentId: true, phone: true } },
+        seller: { select: { id: true, code: true, name: true, phone: true } },
         sale: { select: { id: true, number: true, paymentCondition: true, createdAt: true } },
         payments: { orderBy: { createdAt: "desc" } },
+        followUps: { orderBy: { createdAt: "desc" } },
       },
       orderBy: [{ dueDate: "asc" }, { createdAt: "desc" }],
     });
@@ -84,8 +96,10 @@ export async function GET(request: Request) {
         balanceBs: a.balanceBs.toFixed(2),
         dueDate: a.dueDate ? a.dueDate.toISOString().slice(0, 10) : null,
         note: a.note,
+        observations: a.observations,
         createdAt: a.createdAt.toISOString(),
         customer: a.customer,
+        seller: a.seller,
         sale: a.sale
           ? {
               id: a.sale.id,
@@ -105,6 +119,13 @@ export async function GET(request: Request) {
           amountBs: p.amountBs.toFixed(2),
           note: p.note,
           createdAt: p.createdAt.toISOString(),
+        })),
+        followUps: a.followUps.map((f) => ({
+          id: f.id,
+          authorName: f.authorName,
+          comment: f.comment,
+          channel: f.channel,
+          createdAt: f.createdAt.toISOString(),
         })),
       };
     });
@@ -127,6 +148,8 @@ export async function POST(request: Request) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   let body: unknown;
   try {
@@ -151,7 +174,8 @@ export async function POST(request: Request) {
   }
 
   try {
-    const { type, customerId, subjectName, totalUsd, dueDate, note } = parsed.data;
+    const { prisma, companyId } = await getRequestTenantPrisma(request);
+    const { type, customerId, subjectName, totalUsd, dueDate, note, observations } = parsed.data;
     if (customerId) {
       const customer = await prisma.customer.findFirst({ where: { id: customerId, active: true }, select: { id: true } });
       if (!customer) {
@@ -162,22 +186,30 @@ export async function POST(request: Request) {
     const totalUsdDec = new Prisma.Decimal(totalUsd.toFixed(2));
     const totalBsDec = totalUsdDec.mul(new Prisma.Decimal(bcvRate.rate)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
 
-    const created = await prisma.pendingAccount.create({
-      data: {
-        type,
-        customerId: type === "RECEIVABLE" ? customerId || null : null,
-        subjectName: subjectName || null,
-        status: "PENDING",
-        totalUsd: totalUsdDec,
-        totalBs: totalBsDec,
-        paidUsd: new Prisma.Decimal(0),
-        paidBs: new Prisma.Decimal(0),
-        balanceUsd: totalUsdDec,
-        balanceBs: totalBsDec,
-        dueDate: dueDate ? new Date(`${dueDate}T00:00:00.000Z`) : null,
-        note: note || (type === "PAYABLE" ? "Cuenta por pagar" : "Cuenta por cobrar"),
-      },
-      select: { id: true, number: true },
+    const created = await prisma.$transaction(async (tx) => {
+      const nextNumber =
+        ((await tx.pendingAccount.aggregate({ where: { companyId }, _max: { number: true } }))._max.number ?? 0) + 1;
+
+      return tx.pendingAccount.create({
+        data: {
+          companyId,
+          number: nextNumber,
+          type,
+          customerId: type === "RECEIVABLE" ? customerId || null : null,
+          subjectName: subjectName || null,
+          status: "PENDING",
+          totalUsd: totalUsdDec,
+          totalBs: totalBsDec,
+          paidUsd: new Prisma.Decimal(0),
+          paidBs: new Prisma.Decimal(0),
+          balanceUsd: totalUsdDec,
+          balanceBs: totalBsDec,
+          dueDate: dueDate ? new Date(`${dueDate}T00:00:00.000Z`) : null,
+          note: note || (type === "PAYABLE" ? "Cuenta por pagar" : "Cuenta por cobrar"),
+          observations: observations || null,
+        },
+        select: { id: true, number: true },
+      });
     });
 
     return Response.json({ account: created }, { status: 201 });

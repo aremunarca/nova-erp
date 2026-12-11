@@ -36,6 +36,7 @@ export const pendingAccountCreateSchema = z
       .nullable()
       .optional(),
     note: z.string().trim().max(255).nullable().optional(),
+    observations: z.string().trim().max(500).nullable().optional(),
   })
   .superRefine((data, context) => {
     if (data.type === "RECEIVABLE" && !data.customerId && !data.subjectName) {
@@ -63,4 +64,9 @@ export const pendingAccountSettleSchema = z.object({
   accountIds: z.array(z.string().trim().min(1).max(30)).min(1, "Selecciona al menos una cuenta.").max(100),
   payments: z.array(paymentLineSchema).min(1, "Agrega al menos un método de pago.").max(20),
   note: z.string().trim().max(500).nullable().optional(),
+});
+
+export const pendingAccountFollowUpSchema = z.object({
+  comment: z.string().trim().min(1, "Escribe un comentario de seguimiento.").max(1000),
+  channel: z.enum(["NOTE", "WHATSAPP"]).default("NOTE"),
 });

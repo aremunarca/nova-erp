@@ -1,13 +1,16 @@
 import { Prisma } from "@/generated/prisma/client";
 import { databaseNotConfigured } from "@/lib/api-error";
+import { guardSession } from "@/lib/http";
 import { bankTransferSchema } from "@/lib/bank-accounts-schema";
 import { fetchBcvRate } from "@/lib/bcv-rate";
-import { prisma } from "@/lib/prisma";
+import { getRequestTenantPrisma } from "@/lib/prisma-tenant";
 
 export async function POST(request: Request) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   let body: unknown;
   try {
@@ -38,6 +41,7 @@ export async function POST(request: Request) {
   }
 
   try {
+    const { prisma } = await getRequestTenantPrisma(request);
     await prisma.$transaction(
       async (tx) => {
         const [from, to] = await Promise.all([
@@ -73,6 +77,7 @@ export async function POST(request: Request) {
             balance: from.balance.minus(outAmount),
             movements: {
               create: {
+                companyId: from.companyId,
                 type: "TRANSFER_OUT",
                 amount: outAmount,
                 exchangeRate: usedRate,
@@ -89,6 +94,7 @@ export async function POST(request: Request) {
             balance: to.balance.plus(inAmount),
             movements: {
               create: {
+                companyId: to.companyId,
                 type: "TRANSFER_IN",
                 amount: inAmount,
                 exchangeRate: usedRate,

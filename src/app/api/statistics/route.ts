@@ -2,7 +2,8 @@ import { Prisma } from "@/generated/prisma/client";
 import { connection } from "next/server";
 import { z } from "zod";
 import { databaseNotConfigured } from "@/lib/api-error";
-import { prisma } from "@/lib/prisma";
+import { guardSession } from "@/lib/http";
+import { getRequestTenantPrisma } from "@/lib/prisma-tenant";
 import { calculateStatistics } from "@/lib/statistics-summary";
 
 const dateSchema = z
@@ -22,6 +23,8 @@ export async function GET(request: Request) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   await connection();
   const query = querySchema.safeParse(
@@ -38,6 +41,7 @@ export async function GET(request: Request) {
   const comparisonFrom = new Date(from.getTime() - periodDays * 86_400_000);
 
   try {
+    const { prisma } = await getRequestTenantPrisma(request);
     const range = { gte: comparisonFrom, lt: toExclusive };
     const [sales, productCosts, commissions, products, payables] = await Promise.all([
       prisma.sale.findMany({

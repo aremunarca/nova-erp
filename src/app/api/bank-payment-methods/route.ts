@@ -1,16 +1,20 @@
 import { Prisma } from "@/generated/prisma/client";
 import { databaseNotConfigured } from "@/lib/api-error";
+import { guardSession } from "@/lib/http";
 import { bankPaymentMethodCreateSchema } from "@/lib/bank-accounts-schema";
-import { prisma } from "@/lib/prisma";
+import { getRequestTenantPrisma } from "@/lib/prisma-tenant";
 
-export async function GET() {
+export async function GET(request: Request) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   try {
+    const { prisma, companyId } = await getRequestTenantPrisma(request);
     const methods = await prisma.bankPaymentMethod.findMany({
-      where: { active: true, bankAccount: { active: true } },
+      where: { active: true, bankAccount: { active: true, companyId } },
       include: {
         bankAccount: { select: { id: true, name: true, currency: true, bankName: true } },
       },
@@ -40,6 +44,8 @@ export async function POST(request: Request) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   let body: unknown;
   try {
@@ -57,6 +63,7 @@ export async function POST(request: Request) {
   }
 
   try {
+    const { prisma } = await getRequestTenantPrisma(request);
     const { bankAccountId, name, commissionPct } = parsed.data;
     const account = await prisma.bankAccount.findFirst({ where: { id: bankAccountId, active: true }, select: { id: true } });
     if (!account) {

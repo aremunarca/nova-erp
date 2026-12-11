@@ -15,6 +15,7 @@ export type FinancialSummaryInput = {
     commission: string;
     exchangeRate: string | null;
   }[];
+  expenses?: { expenseDate: Date; amountUsd: string }[];
   bankAccounts: { currency: Currency; balance: string }[];
   products: { stock: string; costUsd: string }[];
   pendingAccounts: { type: PendingType; balanceUsd: string }[];
@@ -70,6 +71,14 @@ export function calculateFinancialSummary(input: FinancialSummaryInput) {
 
     const monthIndex = movement.createdAt.getUTCMonth();
     financialExpensesByMonth[monthIndex] = financialExpensesByMonth[monthIndex].plus(amountUsd);
+  }
+
+  for (const expense of input.expenses ?? []) {
+    if (expense.expenseDate.getUTCFullYear() !== input.year) continue;
+    const monthIndex = expense.expenseDate.getUTCMonth();
+    financialExpensesByMonth[monthIndex] = financialExpensesByMonth[monthIndex].plus(
+      expense.amountUsd,
+    );
   }
 
   const bankBalance = input.bankAccounts.reduce((total, account) => {

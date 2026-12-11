@@ -1,3 +1,5 @@
+import { HttpError } from "@/lib/http";
+
 export class InventoryDomainError extends Error {
   constructor(
     message: string,
@@ -9,6 +11,9 @@ export class InventoryDomainError extends Error {
 }
 
 export function inventoryApiError(error: unknown, context: string) {
+  if (error instanceof HttpError) {
+    return Response.json({ error: error.message }, { status: error.status, headers: error.headers });
+  }
   if (error instanceof InventoryDomainError) {
     return Response.json({ error: error.message }, { status: error.status });
   }

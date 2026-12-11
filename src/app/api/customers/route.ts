@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { apiError, databaseNotConfigured } from "@/lib/api-error";
+import { guardSession } from "@/lib/http";
 import { customerCreateSchema } from "@/lib/customer-schema";
-import { prisma } from "@/lib/prisma";
+import { getRequestTenantPrisma } from "@/lib/prisma-tenant";
 
 const querySchema = z.object({
   search: z.string().trim().max(100).default(""),
@@ -14,6 +15,8 @@ export async function GET(request: Request) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   const query = querySchema.safeParse(
     Object.fromEntries(new URL(request.url).searchParams.entries()),
@@ -23,30 +26,80 @@ export async function GET(request: Request) {
   }
 
   const { search, status, page, pageSize } = query.data;
-  const where = {
-    ...(status !== "all" && { active: status === "active" }),
-    ...(search && {
-      OR: [
-        { name: { contains: search } },
-        { documentId: { contains: search } },
-        { phone: { contains: search } },
-        { email: { contains: search } },
-      ],
-    }),
-  };
 
   try {
-    const [customers, total, active, inactive] = await Promise.all([
+    const { prisma } = await getRequestTenantPrisma(request);
+    const where = {
+      ...(status !== "all" && { active: status === "active" }),
+      ...(search && {
+        OR: [
+          { name: { contains: search } },
+          { documentId: { contains: search } },
+          { phone: { contains: search } },
+          { email: { contains: search } },
+        ],
+      }),
+    };
+
+    const [rawCustomers, total, active, inactive] = await Promise.all([
       prisma.customer.findMany({
         where,
         orderBy: [{ createdAt: "desc" }, { name: "asc" }],
         skip: (page - 1) * pageSize,
         take: pageSize,
+        include: {
+          sales: {
+            orderBy: { createdAt: "desc" },
+            select: {
+              id: true,
+              totalUsd: true,
+              createdAt: true,
+              items: {
+                select: {
+                  productId: true,
+                  productName: true,
+                  quantity: true,
+                  subtotalUsd: true,
+                },
+              },
+            },
+          },
+        },
       }),
       prisma.customer.count({ where }),
       prisma.customer.count({ where: { active: true } }),
       prisma.customer.count({ where: { active: false } }),
     ]);
+
+    const customers = rawCustomers.map(({ sales, ...customer }) => {
+      const ordersCount = sales.length;
+      const totalSpent = sales.reduce((sum, sale) => sum + Number(sale.totalUsd), 0);
+      const averageTicket = ordersCount > 0 ? totalSpent / ordersCount : 0;
+      const lastPurchaseAt = sales[0]?.createdAt.toISOString() ?? null;
+
+      const productTotals = new Map<string, { name: string; qty: number; usd: number }>();
+      for (const sale of sales) {
+        for (const item of sale.items) {
+          const key = item.productId ?? item.productName;
+          const prev = productTotals.get(key) ?? { name: item.productName, qty: 0, usd: 0 };
+          prev.qty += Number(item.quantity);
+          prev.usd += Number(item.subtotalUsd);
+          productTotals.set(key, prev);
+        }
+      }
+      const topProduct = [...productTotals.values()].sort(
+        (a, b) => b.qty - a.qty || b.usd - a.usd,
+      )[0];
+
+      return {
+        ...customer,
+        ordersCount,
+        totalSpentUsd: totalSpent.toFixed(2),
+        averageTicketUsd: averageTicket.toFixed(2),
+        lastPurchaseAt,
+        mostPurchasedProduct: topProduct?.name ?? null,
+      };
+    });
 
     return Response.json({
       customers,
@@ -64,6 +117,8 @@ export async function POST(request: Request) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   let body: unknown;
   try {
@@ -81,7 +136,8 @@ export async function POST(request: Request) {
   }
 
   try {
-    const customer = await prisma.customer.create({ data: parsed.data });
+    const { prisma } = await getRequestTenantPrisma(request);
+    const customer = await prisma.customer.create({ data: parsed.data as never });
     return Response.json({ customer }, { status: 201 });
   } catch (error) {
     return apiError(error, "POST /api/customers failed");

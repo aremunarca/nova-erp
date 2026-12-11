@@ -17,6 +17,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { SearchableSelect } from "@/components/searchable-select";
 
 type StatisticsTab = "general" | "sales" | "inventory" | "finance";
 type TrendKey =
@@ -660,21 +661,22 @@ export function StatisticsModule({
                     <p>Consulta el rendimiento de un producto dentro del período.</p>
                   </div>
                 </div>
-                <label className="statistics-product-select">
+                <div className="statistics-product-select">
                   <Search aria-hidden="true" size={16} />
-                  <select
-                    aria-label="Seleccionar producto para consultar"
-                    onChange={(event) => setSelectedProductId(event.target.value)}
+                  <SearchableSelect
+                    ariaLabel="Seleccionar producto para consultar"
+                    onChange={setSelectedProductId}
+                    options={[
+                      { value: "", label: "Selecciona un producto" },
+                      ...data.products.map((product) => ({
+                        value: product.id,
+                        label: `${product.name}${product.sku ? ` · ${product.sku}` : ""}`,
+                      })),
+                    ]}
+                    searchPlaceholder="Buscar producto o SKU..."
                     value={selectedProductId}
-                  >
-                    <option value="">Selecciona un producto</option>
-                    {data.products.map((product) => (
-                      <option key={product.id} value={product.id}>
-                        {product.name}{product.sku ? ` · ${product.sku}` : ""}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                  />
+                </div>
                 <div className="statistics-product-kpis">
                   <article><span>Monto facturado</span><strong>{formatUsd(selectedProduct?.revenueUsd ?? "0")}</strong></article>
                   <article><span>Unidades vendidas</span><strong>{formatNumber(selectedProduct?.unitsSold ?? "0")}</strong></article>

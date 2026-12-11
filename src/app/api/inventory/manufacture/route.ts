@@ -1,14 +1,17 @@
 import { Prisma } from "@/generated/prisma/client";
 import { databaseNotConfigured } from "@/lib/api-error";
+import { guardSession } from "@/lib/http";
 import { inventoryApiError, InventoryDomainError } from "@/lib/inventory-api-error";
 import { recipeUnitCost, weightedAverageCost } from "@/lib/inventory-math";
 import { manufactureSchema } from "@/lib/inventory-schema";
-import { prisma } from "@/lib/prisma";
+import { getRequestTenantPrisma } from "@/lib/prisma-tenant";
 
 export async function POST(request: Request) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   let body: unknown;
   try {
@@ -26,6 +29,7 @@ export async function POST(request: Request) {
   }
 
   try {
+    const { prisma } = await getRequestTenantPrisma(request);
     const recipe = await prisma.$transaction(
       async (transaction) => {
         const product = await transaction.product.findFirst({
@@ -66,6 +70,7 @@ export async function POST(request: Request) {
 
           await transaction.inventoryMovement.create({
             data: {
+              companyId: product.companyId,
               productId: component.id,
               type: "OUT",
               quantity: needed,
@@ -89,6 +94,7 @@ export async function POST(request: Request) {
         });
         await transaction.inventoryMovement.create({
           data: {
+            companyId: product.companyId,
             productId: product.id,
             type: "PRODUCTION",
             quantity,

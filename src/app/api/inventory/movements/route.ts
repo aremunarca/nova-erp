@@ -1,46 +1,99 @@
 import { Prisma } from "@/generated/prisma/client";
 import { connection } from "next/server";
 import { z } from "zod";
+import { fetchBcvRate } from "@/lib/bcv-rate";
 import { databaseNotConfigured } from "@/lib/api-error";
+import { guardSession } from "@/lib/http";
 import { inventoryApiError, InventoryDomainError } from "@/lib/inventory-api-error";
 import { weightedAverageCost } from "@/lib/inventory-math";
+import { applyInventoryPurchasePayment } from "@/lib/inventory-purchase-payment";
 import { stockMovementSchema } from "@/lib/inventory-schema";
-import { prisma } from "@/lib/prisma";
+import { getRequestTenantPrisma } from "@/lib/prisma-tenant";
 
-const querySchema = z.object({ productId: z.string().trim().min(1).max(30) });
+const querySchema = z.object({
+  productId: z.string().trim().min(1).max(30).optional(),
+  kind: z.enum(["all", "in", "out", "transfer", "records"]).default("all"),
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  search: z.string().trim().max(100).default(""),
+});
 
 export async function GET(request: Request) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   await connection();
   const query = querySchema.safeParse(
     Object.fromEntries(new URL(request.url).searchParams.entries()),
   );
   if (!query.success) {
-    return Response.json({ error: "Indica un producto válido." }, { status: 400 });
+    return Response.json({ error: "Los filtros de movimientos no son válidos." }, { status: 400 });
   }
 
+  const { productId, kind, from, to, search } = query.data;
+  const createdAt: Prisma.DateTimeFilter = {};
+  if (from) createdAt.gte = new Date(`${from}T00:00:00.000Z`);
+  if (to) createdAt.lt = new Date(new Date(`${to}T00:00:00.000Z`).getTime() + 86_400_000);
+
+  const typeFilter: Prisma.InventoryMovementWhereInput =
+    kind === "in"
+      ? { type: { in: ["IN", "PRODUCTION"] } }
+      : kind === "out"
+        ? { type: "OUT" }
+        : kind === "transfer"
+          ? { type: "TRANSFER" }
+          : kind === "records"
+            ? { type: { in: ["IN", "OUT", "PRODUCTION"] } }
+            : {};
+
   try {
+    const { prisma } = await getRequestTenantPrisma(request);
     const movements = await prisma.inventoryMovement.findMany({
-      where: { productId: query.data.productId },
-      include: { sale: { select: { number: true } } },
+      where: {
+        ...(productId ? { productId } : {}),
+        ...typeFilter,
+        ...(Object.keys(createdAt).length ? { createdAt } : {}),
+        ...(search
+          ? {
+              OR: [
+                { product: { name: { contains: search } } },
+                { note: { contains: search } },
+                { fromLocation: { contains: search } },
+                { toLocation: { contains: search } },
+              ],
+            }
+          : {}),
+      },
+      include: {
+        product: { select: { id: true, name: true, unit: true, location: true, costUsd: true } },
+        sale: { select: { number: true } },
+      },
       orderBy: { createdAt: "desc" },
-      take: 100,
+      take: 150,
     });
     return Response.json({
-      movements: movements.map((movement) => ({
-        id: movement.id,
-        type: movement.type,
-        quantity: movement.quantity.toString(),
-        unitCostUsd: movement.unitCostUsd?.toString() ?? null,
-        fromLocation: movement.fromLocation,
-        toLocation: movement.toLocation,
-        note: movement.note,
-        saleNumber: movement.sale?.number ?? null,
-        createdAt: movement.createdAt.toISOString(),
-      })),
+      movements: movements.map((movement) => {
+        const unitCost = movement.unitCostUsd ?? movement.product.costUsd;
+        return {
+          id: movement.id,
+          productId: movement.product.id,
+          productName: movement.product.name,
+          productUnit: movement.product.unit,
+          productLocation: movement.product.location,
+          type: movement.type,
+          quantity: movement.quantity.toString(),
+          unitCostUsd: movement.unitCostUsd?.toString() ?? null,
+          totalValueUsd: movement.quantity.mul(unitCost).toFixed(2),
+          fromLocation: movement.fromLocation,
+          toLocation: movement.toLocation,
+          note: movement.note,
+          saleNumber: movement.sale?.number ?? null,
+          createdAt: movement.createdAt.toISOString(),
+        };
+      }),
     });
   } catch (error) {
     return inventoryApiError(error, "GET /api/inventory/movements failed");
@@ -51,6 +104,8 @@ export async function POST(request: Request) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   let body: unknown;
   try {
@@ -67,7 +122,21 @@ export async function POST(request: Request) {
     );
   }
 
+  let bcvRate: string | null = null;
+  if (
+    parsed.data.type === "IN" &&
+    parsed.data.purchasePayment &&
+    parsed.data.purchasePayment.mode !== "NONE"
+  ) {
+    try {
+      bcvRate = (await fetchBcvRate()).rate;
+    } catch {
+      bcvRate = null;
+    }
+  }
+
   try {
+    const { prisma } = await getRequestTenantPrisma(request);
     const result = await prisma.$transaction(
       async (transaction) => {
         const product = await transaction.product.findFirst({
@@ -90,6 +159,7 @@ export async function POST(request: Request) {
           });
           const movement = await transaction.inventoryMovement.create({
             data: {
+              companyId: product.companyId,
               productId: product.id,
               type: "TRANSFER",
               quantity: product.stock,
@@ -114,8 +184,20 @@ export async function POST(request: Request) {
             where: { id: product.id },
             data: { stock: newStock, costUsd: newCost },
           });
+          if (parsed.data.purchasePayment && parsed.data.purchasePayment.mode !== "NONE") {
+            await applyInventoryPurchasePayment(transaction, {
+              companyId: product.companyId,
+              productName: product.name,
+              quantity,
+              unit: product.unit,
+              unitCostUsd: unitCost,
+              payment: parsed.data.purchasePayment,
+              bcvRate,
+            });
+          }
           return transaction.inventoryMovement.create({
             data: {
+              companyId: product.companyId,
               productId: product.id,
               type: "IN",
               quantity,
@@ -135,6 +217,7 @@ export async function POST(request: Request) {
         }
         return transaction.inventoryMovement.create({
           data: {
+            companyId: product.companyId,
             productId: product.id,
             type: "OUT",
             quantity,

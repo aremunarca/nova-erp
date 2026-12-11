@@ -1,12 +1,13 @@
 import { z } from "zod";
 import { databaseNotConfigured } from "@/lib/api-error";
+import { guardSession } from "@/lib/http";
 import { inventoryApiError, InventoryDomainError } from "@/lib/inventory-api-error";
 import {
   inventoryProductCreateSchema,
   type InventoryProductCreateInput,
 } from "@/lib/inventory-schema";
 import { createInventoryProduct } from "@/lib/inventory-service";
-import { prisma } from "@/lib/prisma";
+import { getRequestTenantPrisma } from "@/lib/prisma-tenant";
 
 const importSchema = z.object({
   products: z.array(z.unknown()).min(1).max(500),
@@ -16,6 +17,8 @@ export async function POST(request: Request) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   let body: unknown;
   try {
@@ -61,9 +64,10 @@ export async function POST(request: Request) {
   }
 
   try {
+    const { prisma, companyId } = await getRequestTenantPrisma(request);
     await prisma.$transaction(async (transaction) => {
       for (const product of products) {
-        await createInventoryProduct(transaction, product);
+        await createInventoryProduct(transaction, product, companyId);
       }
     });
     return Response.json({ imported: products.length }, { status: 201 });

@@ -33,6 +33,31 @@ const componentSchema = z.object({
   quantity: decimalString(3, false),
 });
 
+export const purchasePaymentSchema = z
+  .object({
+    mode: z.enum(["NONE", "CASH", "CREDIT"]).default("NONE"),
+    bankAccountId: z.string().trim().max(30).optional().default(""),
+    supplierName: z.string().trim().max(160).optional().default(""),
+    dueDays: z.coerce.number().int().min(0).max(3650).optional(),
+    note: textOrNull(255),
+  })
+  .superRefine((value, ctx) => {
+    if (value.mode === "CASH" && !value.bankAccountId) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Selecciona la cuenta bancaria para descontar la compra de contado.",
+        path: ["bankAccountId"],
+      });
+    }
+    if (value.mode === "CREDIT" && !value.supplierName) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Ingresa el nombre del proveedor para generar la cuenta por pagar.",
+        path: ["supplierName"],
+      });
+    }
+  });
+
 const productFields = {
   sku: textOrNull(80),
   name: z.string().trim().min(1, "El nombre es obligatorio.").max(160),
@@ -81,6 +106,7 @@ export const inventoryProductCreateSchema = z
   .object({
     ...productFields,
     stock: decimalString(3, true).default("0"),
+    purchasePayment: purchasePaymentSchema.optional(),
   })
   .superRefine(validateRecipe);
 
@@ -95,6 +121,7 @@ export const stockMovementSchema = z.discriminatedUnion("type", [
     quantity: decimalString(3, false),
     unitCostUsd: decimalString(6, true).optional(),
     note: textOrNull(255),
+    purchasePayment: purchasePaymentSchema.optional(),
   }),
   z.object({
     type: z.literal("OUT"),
@@ -118,3 +145,4 @@ export const manufactureSchema = z.object({
 
 export type InventoryProductCreateInput = z.infer<typeof inventoryProductCreateSchema>;
 export type InventoryProductUpdateInput = z.infer<typeof inventoryProductUpdateSchema>;
+export type InventoryPurchasePaymentInput = z.infer<typeof purchasePaymentSchema>;

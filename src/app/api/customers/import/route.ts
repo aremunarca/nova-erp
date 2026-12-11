@@ -1,11 +1,14 @@
 import { apiError, databaseNotConfigured } from "@/lib/api-error";
+import { guardSession } from "@/lib/http";
 import { customerImportSchema } from "@/lib/customer-schema";
-import { prisma } from "@/lib/prisma";
+import { getRequestTenantPrisma } from "@/lib/prisma-tenant";
 
 export async function POST(request: Request) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   let body: unknown;
   try {
@@ -27,7 +30,10 @@ export async function POST(request: Request) {
   }
 
   try {
-    const result = await prisma.customer.createMany({ data: parsed.data });
+    const { prisma } = await getRequestTenantPrisma(request);
+    const result = await prisma.customer.createMany({
+      data: parsed.data as never,
+    });
     return Response.json({ imported: result.count }, { status: 201 });
   } catch (error) {
     return apiError(error, "POST /api/customers/import failed");

@@ -1,13 +1,16 @@
 import { Prisma } from "@/generated/prisma/client";
 import { databaseNotConfigured } from "@/lib/api-error";
+import { guardSession } from "@/lib/http";
 import { bankAccountCreateSchema } from "@/lib/bank-accounts-schema";
 import { fetchBcvRate } from "@/lib/bcv-rate";
-import { prisma } from "@/lib/prisma";
+import { getRequestTenantPrisma } from "@/lib/prisma-tenant";
 
 export async function GET(request: Request) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   const sp = new URL(request.url).searchParams;
   const status = sp.get("status") ?? "active";
@@ -33,6 +36,7 @@ export async function GET(request: Request) {
   }
 
   try {
+    const { prisma } = await getRequestTenantPrisma(request);
     const accounts = await prisma.bankAccount.findMany({
       where,
       include: {
@@ -93,6 +97,8 @@ export async function POST(request: Request) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   let body: unknown;
   try {
@@ -110,20 +116,33 @@ export async function POST(request: Request) {
   }
 
   try {
-    const { name, bankName, accountNumber, accountType, currency, initialBalance } = parsed.data;
+    const { prisma, companyId } = await getRequestTenantPrisma(request);
+    const { name, bankName, accountNumber, accountType, currency, initialBalance, paymentMethods } =
+      parsed.data;
     const balanceDec = new Prisma.Decimal(initialBalance.toFixed(2));
+    const cleanMethods = paymentMethods.filter((m) => m.name.trim().length > 0);
 
     const created = await prisma.bankAccount.create({
       data: {
+        companyId,
         name,
         bankName,
         accountNumber: accountNumber || null,
         accountType,
         currency,
         balance: balanceDec,
+        paymentMethods: cleanMethods.length
+          ? {
+              create: cleanMethods.map((m) => ({
+                name: m.name.trim(),
+                commissionPct: new Prisma.Decimal(m.commissionPct.toFixed(2)),
+              })),
+            }
+          : undefined,
         movements: balanceDec.gt(0)
           ? {
               create: {
+                companyId,
                 type: "IN",
                 amount: balanceDec,
                 performedBy: "Sistema",

@@ -1,14 +1,17 @@
 import { Prisma } from "@/generated/prisma/client";
 import { databaseNotConfigured } from "@/lib/api-error";
+import { guardSession } from "@/lib/http";
 import { fetchBcvRate } from "@/lib/bcv-rate";
 import { calculatePendingAccountPayment } from "@/lib/pending-accounts-math";
 import { pendingAccountPaymentSchema } from "@/lib/pending-accounts-schema";
-import { prisma } from "@/lib/prisma";
+import { getRequestTenantPrisma } from "@/lib/prisma-tenant";
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   const { id } = await context.params;
   let body: unknown;
@@ -34,6 +37,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   }
 
   try {
+    const { prisma } = await getRequestTenantPrisma(request);
     const updated = await prisma.$transaction(
       async (tx) => {
         const account = await tx.pendingAccount.findUnique({ where: { id } });

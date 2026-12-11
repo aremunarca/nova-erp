@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseCustomerCsv } from "./customer-csv";
+import { createCustomerTemplateCsv, parseCustomerCsv } from "./customer-csv";
 
 describe("parseCustomerCsv", () => {
   it("supports Spanish headers, semicolon delimiters, and quoted commas", () => {
@@ -34,5 +34,11 @@ describe("parseCustomerCsv", () => {
     expect(() => parseCustomerCsv('Nombre\n"Cliente')).toThrow(
       "El archivo CSV contiene una comilla sin cerrar.",
     );
+  });
+
+  it("generates a valid customer template CSV with example rows", () => {
+    const rows = parseCustomerCsv(createCustomerTemplateCsv());
+    expect(rows.length).toBeGreaterThanOrEqual(2);
+    expect(rows[0].name).toContain("María");
   });
 });

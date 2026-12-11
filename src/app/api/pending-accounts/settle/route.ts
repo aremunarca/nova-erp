@@ -1,8 +1,9 @@
 import { Prisma } from "@/generated/prisma/client";
 import { databaseNotConfigured } from "@/lib/api-error";
+import { guardSession } from "@/lib/http";
 import { fetchBcvRate } from "@/lib/bcv-rate";
 import { pendingAccountSettleSchema } from "@/lib/pending-accounts-schema";
-import { prisma } from "@/lib/prisma";
+import { getRequestTenantPrisma } from "@/lib/prisma-tenant";
 
 /**
  * POST /api/pending-accounts/settle
@@ -13,6 +14,8 @@ export async function POST(request: Request) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   let body: unknown;
   try {
@@ -40,6 +43,7 @@ export async function POST(request: Request) {
   const { accountIds, payments, note } = parsed.data;
 
   try {
+    const { prisma } = await getRequestTenantPrisma(request);
     const result = await prisma.$transaction(
       async (tx) => {
         const accounts = await tx.pendingAccount.findMany({
@@ -168,6 +172,7 @@ export async function POST(request: Request) {
                 : currentBank.balance.minus(line.amountNative),
               movements: {
                 create: {
+                  companyId: currentBank.companyId,
                   type: isReceivable ? "IN" : "OUT",
                   amount: line.amountNative,
                   exchangeRate: currentBank.currency === "VES" ? rateDec : null,

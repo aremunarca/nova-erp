@@ -1,10 +1,12 @@
 import { Prisma } from "@/generated/prisma/client";
 import { InventoryDomainError } from "@/lib/inventory-api-error";
 import type { InventoryProductCreateInput } from "@/lib/inventory-schema";
+import type { TenantTransactionClient } from "@/lib/prisma-tenant";
 
 export async function createInventoryProduct(
-  transaction: Prisma.TransactionClient,
+  transaction: Prisma.TransactionClient | TenantTransactionClient,
   input: InventoryProductCreateInput,
+  companyId: string,
 ) {
   const componentIds = input.recipeComponents.map((component) => component.productId);
   if (componentIds.length > 0) {
@@ -19,6 +21,7 @@ export async function createInventoryProduct(
 
   const product = await transaction.product.create({
     data: {
+      companyId,
       sku: input.sku,
       name: input.name,
       category: input.category,
@@ -47,6 +50,7 @@ export async function createInventoryProduct(
   if (new Prisma.Decimal(input.stock).gt(0)) {
     await transaction.inventoryMovement.create({
       data: {
+        companyId,
         productId: product.id,
         type: "IN",
         quantity: new Prisma.Decimal(input.stock),

@@ -26,6 +26,16 @@ export const bankAccountCreateSchema = z.object({
       "El saldo admite hasta 2 decimales.",
     )
     .default(0),
+  paymentMethods: z
+    .array(
+      z.object({
+        name: z.string().trim().min(1, "El nombre del método de pago es obligatorio.").max(80),
+        commissionPct: z.coerce.number().finite().min(0).max(100).default(0),
+      }),
+    )
+    .max(20)
+    .optional()
+    .default([]),
 });
 
 export const bankAccountUpdateSchema = z.object({

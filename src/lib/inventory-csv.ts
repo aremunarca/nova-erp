@@ -140,3 +140,13 @@ export function parseInventoryCsv(input: string): InventoryCsvProduct[] {
     };
   });
 }
+
+export function createInventoryTemplateCsv(): string {
+  const rows = [
+    ["Nombre", "SKU", "Categoría", "Ubicación", "Tipo", "Unidad", "Costo unitario USD", "Precio USD", "Cantidad"],
+    ["Aceite 20W50 Mineral (Ejemplo)", "ACE-20W50", "Lubricantes", "Estante A1", "Producto", "Lts", "4.50", "7.90", "24"],
+    ["Harina de trigo (Ejemplo)", "MAT-HAR01", "Insumos", "Depósito", "Materia prima", "Kg", "1.10", "2.50", "50"],
+    ["Cambio de aceite (Ejemplo)", "SRV-CAMB", "Servicios", "Taller", "Servicio", "Und.", "0.00", "12.00", "0"],
+  ];
+  return rows.map((row) => row.join(";")).join("\r\n");
+}

@@ -15,6 +15,8 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
+import { SearchableSelect } from "@/components/searchable-select";
+import { ExchangeRateSelect } from "@/components/exchange-rate-select";
 
 type AccountType = "CHECKING" | "SAVINGS" | "CASH" | "DIGITAL";
 type Currency = "VES" | "USD";
@@ -109,6 +111,7 @@ export function BankAccountsModule() {
     currency: "VES" as Currency,
     initialBalance: "0",
   });
+  const [inlineMethods, setInlineMethods] = useState<{ name: string; commissionPct: string }[]>([]);
   const [savingAccount, setSavingAccount] = useState(false);
 
   // Modal nuevo método de pago
@@ -212,6 +215,7 @@ export function BankAccountsModule() {
         currency: "VES",
         initialBalance: "0",
       });
+      setInlineMethods([]);
     } else {
       setAccountForm({
         name: acc.name,
@@ -221,6 +225,7 @@ export function BankAccountsModule() {
         currency: acc.currency,
         initialBalance: acc.balance,
       });
+      setInlineMethods([]);
     }
     setAccountModal(acc);
   };
@@ -245,6 +250,12 @@ export function BankAccountsModule() {
                 accountType: accountForm.accountType,
                 currency: accountForm.currency,
                 initialBalance: Number(accountForm.initialBalance || 0),
+                paymentMethods: inlineMethods
+                  .filter((m) => m.name.trim().length > 0)
+                  .map((m) => ({
+                    name: m.name.trim(),
+                    commissionPct: Number(m.commissionPct || 0),
+                  })),
               }
             : {
                 name: accountForm.name,
@@ -674,18 +685,21 @@ export function BankAccountsModule() {
                   </label>
                 </div>
                 <div className="form-field">
-                  <label>
+                  <span style={{ fontSize: "12px", fontWeight: 650, color: "#5e5966" }}>
                     Tipo de cuenta
-                    <select
-                      value={accountForm.accountType}
-                      onChange={(e) => setAccountForm((f) => ({ ...f, accountType: e.target.value as AccountType }))}
-                    >
-                      <option value="CHECKING">Corriente</option>
-                      <option value="SAVINGS">Ahorro</option>
-                      <option value="CASH">Caja / Efectivo</option>
-                      <option value="DIGITAL">Digital / Zelle</option>
-                    </select>
-                  </label>
+                  </span>
+                  <SearchableSelect
+                    ariaLabel="Tipo de cuenta"
+                    onChange={(val) => setAccountForm((f) => ({ ...f, accountType: val as AccountType }))}
+                    options={[
+                      { value: "CHECKING", label: "Corriente" },
+                      { value: "SAVINGS", label: "Ahorro" },
+                      { value: "CASH", label: "Caja / Efectivo" },
+                      { value: "DIGITAL", label: "Digital / Zelle" },
+                    ]}
+                    searchPlaceholder="Buscar tipo..."
+                    value={accountForm.accountType}
+                  />
                 </div>
                 <div className="form-field full">
                   <label>
@@ -700,16 +714,19 @@ export function BankAccountsModule() {
                 {accountModal === "new" && (
                   <>
                     <div className="form-field">
-                      <label>
+                      <span style={{ fontSize: "12px", fontWeight: 650, color: "#5e5966" }}>
                         Moneda
-                        <select
-                          value={accountForm.currency}
-                          onChange={(e) => setAccountForm((f) => ({ ...f, currency: e.target.value as Currency }))}
-                        >
-                          <option value="VES">Bolívares (VES)</option>
-                          <option value="USD">Dólares (USD)</option>
-                        </select>
-                      </label>
+                      </span>
+                      <SearchableSelect
+                        ariaLabel="Moneda"
+                        onChange={(val) => setAccountForm((f) => ({ ...f, currency: val as Currency }))}
+                        options={[
+                          { value: "VES", label: "Bolívares (VES)" },
+                          { value: "USD", label: "Dólares (USD)" },
+                        ]}
+                        searchPlaceholder="Buscar moneda..."
+                        value={accountForm.currency}
+                      />
                     </div>
                     <div className="form-field">
                       <label>
@@ -722,6 +739,73 @@ export function BankAccountsModule() {
                           onChange={(e) => setAccountForm((f) => ({ ...f, initialBalance: e.target.value }))}
                         />
                       </label>
+                    </div>
+                    <div className="bank-inline-methods form-field full">
+                      <div className="bank-inline-methods-head">
+                        <span>Métodos de pago asociados (opcional)</span>
+                        <button
+                          className="button-secondary"
+                          onClick={() =>
+                            setInlineMethods((prev) => [...prev, { name: "", commissionPct: "0" }])
+                          }
+                          style={{ minHeight: "30px", padding: "0 10px", fontSize: "12px" }}
+                          type="button"
+                        >
+                          <Plus size={13} /> Agregar método de pago
+                        </button>
+                      </div>
+                      {inlineMethods.length === 0 ? (
+                        <small className="bank-inline-methods-hint">
+                          Ej.: Pago Móvil, Punto de venta, Transferencia, Zelle o Efectivo en dólares.
+                        </small>
+                      ) : (
+                        <div className="bank-inline-methods-list">
+                          {inlineMethods.map((item, idx) => (
+                            <div className="bank-inline-method-row" key={`inline-method-${idx}`}>
+                              <input
+                                aria-label={`Nombre del método ${idx + 1}`}
+                                maxLength={80}
+                                onChange={(e) => {
+                                  const val = e.currentTarget.value;
+                                  setInlineMethods((prev) =>
+                                    prev.map((m, i) => (i === idx ? { ...m, name: val } : m)),
+                                  );
+                                }}
+                                placeholder="Nombre (ej. Pago Móvil)"
+                                required
+                                value={item.name}
+                              />
+                              <input
+                                aria-label={`Comisión del método ${idx + 1}`}
+                                max="100"
+                                min="0"
+                                onChange={(e) => {
+                                  const val = e.currentTarget.value;
+                                  setInlineMethods((prev) =>
+                                    prev.map((m, i) =>
+                                      i === idx ? { ...m, commissionPct: val } : m,
+                                    ),
+                                  );
+                                }}
+                                placeholder="% com."
+                                step="0.01"
+                                type="number"
+                                value={item.commissionPct}
+                              />
+                              <button
+                                aria-label={`Quitar método ${idx + 1}`}
+                                className="icon-button"
+                                onClick={() =>
+                                  setInlineMethods((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                                type="button"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </>
                 )}
@@ -765,20 +849,20 @@ export function BankAccountsModule() {
                   </label>
                 </div>
                 <div className="form-field">
-                  <label>
+                  <span style={{ fontSize: "12px", fontWeight: 650, color: "#5e5966" }}>
                     Cuenta bancaria asociada
-                    <select
-                      required
-                      value={methodForm.bankAccountId}
-                      onChange={(e) => setMethodForm((f) => ({ ...f, bankAccountId: e.target.value }))}
-                    >
-                      {accounts.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name} ({a.currency})
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  </span>
+                  <SearchableSelect
+                    ariaLabel="Cuenta bancaria asociada"
+                    onChange={(val) => setMethodForm((f) => ({ ...f, bankAccountId: val }))}
+                    options={accounts.map((a) => ({
+                      value: a.id,
+                      label: `${a.name} (${a.currency})`,
+                    }))}
+                    required
+                    searchPlaceholder="Buscar cuenta..."
+                    value={methodForm.bankAccountId}
+                  />
                 </div>
                 <div className="form-field">
                   <label>
@@ -821,20 +905,20 @@ export function BankAccountsModule() {
             <form onSubmit={submitBalance}>
               <div className="dialog-body form-grid">
                 <div className="form-field full">
-                  <label>
+                  <span style={{ fontSize: "12px", fontWeight: 650, color: "#5e5966" }}>
                     Cuenta bancaria
-                    <select
-                      required
-                      value={balanceForm.accountId}
-                      onChange={(e) => setBalanceForm((f) => ({ ...f, accountId: e.target.value }))}
-                    >
-                      {accounts.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name} ({formatBalance(a.balance, a.currency)})
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  </span>
+                  <SearchableSelect
+                    ariaLabel="Cuenta bancaria"
+                    onChange={(val) => setBalanceForm((f) => ({ ...f, accountId: val }))}
+                    options={accounts.map((a) => ({
+                      value: a.id,
+                      label: `${a.name} (${formatBalance(a.balance, a.currency)})`,
+                    }))}
+                    required
+                    searchPlaceholder="Buscar cuenta..."
+                    value={balanceForm.accountId}
+                  />
                 </div>
                 <div className="form-field">
                   <label>
@@ -900,36 +984,36 @@ export function BankAccountsModule() {
             <form onSubmit={submitTransfer}>
               <div className="dialog-body form-grid">
                 <div className="form-field">
-                  <label>
+                  <span style={{ fontSize: "12px", fontWeight: 650, color: "#5e5966" }}>
                     Cuenta origen
-                    <select
-                      required
-                      value={transferForm.fromAccountId}
-                      onChange={(e) => setTransferForm((f) => ({ ...f, fromAccountId: e.target.value }))}
-                    >
-                      {accounts.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name} ({formatBalance(a.balance, a.currency)})
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  </span>
+                  <SearchableSelect
+                    ariaLabel="Cuenta origen"
+                    onChange={(val) => setTransferForm((f) => ({ ...f, fromAccountId: val }))}
+                    options={accounts.map((a) => ({
+                      value: a.id,
+                      label: `${a.name} (${formatBalance(a.balance, a.currency)})`,
+                    }))}
+                    required
+                    searchPlaceholder="Buscar cuenta origen..."
+                    value={transferForm.fromAccountId}
+                  />
                 </div>
                 <div className="form-field">
-                  <label>
+                  <span style={{ fontSize: "12px", fontWeight: 650, color: "#5e5966" }}>
                     Cuenta destino
-                    <select
-                      required
-                      value={transferForm.toAccountId}
-                      onChange={(e) => setTransferForm((f) => ({ ...f, toAccountId: e.target.value }))}
-                    >
-                      {accounts.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name} ({a.currency})
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  </span>
+                  <SearchableSelect
+                    ariaLabel="Cuenta destino"
+                    onChange={(val) => setTransferForm((f) => ({ ...f, toAccountId: val }))}
+                    options={accounts.map((a) => ({
+                      value: a.id,
+                      label: `${a.name} (${a.currency})`,
+                    }))}
+                    required
+                    searchPlaceholder="Buscar cuenta destino..."
+                    value={transferForm.toAccountId}
+                  />
                 </div>
                 <div className="form-field">
                   <label>
@@ -948,13 +1032,10 @@ export function BankAccountsModule() {
                   <div className="form-field">
                     <label>
                       Tasa de cambio (Bs./$)
-                      <input
-                        min="0.01"
-                        required
-                        step="0.0001"
-                        type="number"
+                      <ExchangeRateSelect
+                        ariaLabel="Tasa de cambio (Bs./$)"
                         value={transferForm.exchangeRate}
-                        onChange={(e) => setTransferForm((f) => ({ ...f, exchangeRate: e.target.value }))}
+                        onChange={(val) => setTransferForm((f) => ({ ...f, exchangeRate: val }))}
                       />
                     </label>
                   </div>

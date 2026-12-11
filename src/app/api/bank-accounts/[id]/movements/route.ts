@@ -1,13 +1,16 @@
 import { Prisma } from "@/generated/prisma/client";
 import { databaseNotConfigured } from "@/lib/api-error";
+import { guardSession } from "@/lib/http";
 import { bankMovementCreateSchema } from "@/lib/bank-accounts-schema";
 import { fetchBcvRate } from "@/lib/bcv-rate";
-import { prisma } from "@/lib/prisma";
+import { getRequestTenantPrisma } from "@/lib/prisma-tenant";
 
 export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   const { id } = await context.params;
   const sp = new URL(request.url).searchParams;
@@ -19,6 +22,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) createdAt.lte = new Date(`${to}T23:59:59.999Z`);
 
   try {
+    const { prisma } = await getRequestTenantPrisma(request);
     const movements = await prisma.bankMovement.findMany({
       where: {
         bankAccountId: id,
@@ -54,6 +58,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   const { id } = await context.params;
   let body: unknown;
@@ -79,6 +85,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   }
 
   try {
+    const { prisma } = await getRequestTenantPrisma(request);
     const { type, amount, commission, reference, note } = parsed.data;
     const amountDec = new Prisma.Decimal(amount.toFixed(2));
     const commissionDec = new Prisma.Decimal(commission.toFixed(2));
@@ -109,6 +116,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
             balance: nextBalance,
             movements: {
               create: {
+                companyId: account.companyId,
                 type,
                 amount: amountDec,
                 commission: commissionDec,

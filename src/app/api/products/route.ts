@@ -1,7 +1,8 @@
 import { Prisma } from "@/generated/prisma/client";
 import { z } from "zod";
 import { databaseNotConfigured } from "@/lib/api-error";
-import { prisma } from "@/lib/prisma";
+import { guardSession } from "@/lib/http";
+import { getRequestTenantPrisma } from "@/lib/prisma-tenant";
 import { salesApiError } from "@/lib/sales-api-error";
 
 const querySchema = z.object({
@@ -41,6 +42,8 @@ export async function GET(request: Request) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   const query = querySchema.safeParse(
     Object.fromEntries(new URL(request.url).searchParams.entries()),
@@ -69,6 +72,7 @@ export async function GET(request: Request) {
   };
 
   try {
+    const { prisma, companyId } = await getRequestTenantPrisma(request);
     const [products, total, categories, locations, recentItems] = await Promise.all([
       prisma.product.findMany({
         where,
@@ -90,7 +94,7 @@ export async function GET(request: Request) {
         orderBy: { location: "asc" },
       }),
       prisma.saleItem.findMany({
-        where: { productId: { not: null }, product: { is: { active: true } } },
+        where: { productId: { not: null }, product: { is: { active: true, companyId } } },
         orderBy: { sale: { createdAt: "desc" } },
         distinct: ["productId"],
         take: 5,

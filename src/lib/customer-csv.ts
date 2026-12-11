@@ -141,3 +141,12 @@ export function parseCustomerCsv(content: string): CustomerCsvRow[] {
     };
   });
 }
+
+export function createCustomerTemplateCsv(): string {
+  const rows = [
+    ["Nombre", "Cédula", "Teléfono", "Correo", "Dirección"],
+    ["María Pérez (Ejemplo)", "V-18452310", "0414-5551234", "maria.perez@ejemplo.com", "Av. Principal, Local 4, Caracas"],
+    ["Carlos Gómez (Ejemplo)", "V-20114890", "0424-5559876", "carlos.gomez@ejemplo.com", "Urb. Centro, Calle 8, Valencia"],
+  ];
+  return `\uFEFF${rows.map((row) => row.join(";")).join("\r\n")}`;
+}

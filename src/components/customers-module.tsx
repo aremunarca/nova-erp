@@ -15,7 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { parseCustomerCsv } from "@/lib/customer-csv";
+import { createCustomerTemplateCsv, parseCustomerCsv } from "@/lib/customer-csv";
 
 type Customer = {
   id: string;
@@ -26,6 +26,41 @@ type Customer = {
   address: string | null;
   active: boolean;
   createdAt: string;
+  ordersCount?: number;
+  totalSpentUsd?: string;
+  averageTicketUsd?: string;
+  lastPurchaseAt?: string | null;
+  mostPurchasedProduct?: string | null;
+};
+
+type CustomerOrderItem = {
+  id: string;
+  saleId: string;
+  saleNumber: number;
+  productName: string;
+  unit: string;
+  quantity: number;
+  subtotalUsd: string;
+  createdAt: string;
+};
+
+type CustomerTopProduct = {
+  productName: string;
+  unit: string;
+  totalQuantity: number;
+  totalUsd: string;
+};
+
+type CustomerDetailResponse = {
+  customer: Customer;
+  orders: CustomerOrderItem[];
+  topProducts: CustomerTopProduct[];
+  stats: {
+    ordersCount: number;
+    totalSpentUsd: string;
+    averageTicketUsd: string;
+    lastPurchaseAt: string | null;
+  };
 };
 
 type CustomerMetrics = {
@@ -92,6 +127,32 @@ function createCustomerCsv(customers: Customer[]) {
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "Ocurrió un error inesperado.";
+}
+
+function formatUsd(value: string | number) {
+  const amount = typeof value === "number" ? value : Number(value);
+  return `$${new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(Number.isFinite(amount) ? amount : 0)}`;
+}
+
+function formatRelativeDate(isoDate: string) {
+  const date = new Date(isoDate);
+  if (Number.isNaN(date.getTime())) return "—";
+  const diffMs = Date.now() - date.getTime();
+  const diffDays = Math.max(0, Math.floor(diffMs / 86_400_000));
+  if (diffDays === 0) return "Hoy";
+  if (diffDays === 1) return "Ayer";
+  if (diffDays < 7) return `Hace ${diffDays} días`;
+  const diffWeeks = Math.floor(diffDays / 7);
+  if (diffWeeks === 1) return "Hace 1 semana";
+  if (diffWeeks < 8) return `Hace ${diffWeeks} semanas`;
+  const diffMonths = Math.floor(diffDays / 30);
+  if (diffMonths <= 1) return "Hace 1 mes";
+  if (diffMonths < 12) return `Hace ${diffMonths} meses`;
+  const diffYears = Math.floor(diffDays / 365);
+  return diffYears === 1 ? "Hace 1 año" : `Hace ${diffYears} años`;
 }
 
 export function CustomersModule() {
@@ -268,33 +329,43 @@ export function CustomersModule() {
 
   return (
     <section className="customers-page" aria-labelledby="customers-title">
-      <div className="module-heading">
-        <div>
-          <div className="module-title">
-            <UsersRound aria-hidden="true" size={24} />
-            <h1 id="customers-title">Clientes</h1>
+      {detailsCustomer ? (
+        <CustomerDetailView
+          key={detailsCustomer.id}
+          customer={detailsCustomer}
+          onBack={() => setDetailsCustomer(null)}
+          onDelete={() => setDeleteCustomer(detailsCustomer)}
+          onEdit={() => setFormCustomer(detailsCustomer)}
+        />
+      ) : (
+        <>
+          <div className="module-heading">
+            <div>
+              <div className="module-title">
+                <UsersRound aria-hidden="true" size={24} />
+                <h1 id="customers-title">Clientes</h1>
+              </div>
+              <p>Lista de clientes del comercio.</p>
+            </div>
+            <label className="search-box">
+              <Search aria-hidden="true" size={17} />
+              <input
+                aria-label="Buscar clientes"
+                onChange={(event) => updateSearch(event.currentTarget.value)}
+                placeholder="Buscar clientes..."
+                type="search"
+                value={search}
+              />
+            </label>
           </div>
-          <p>Lista de clientes del comercio.</p>
-        </div>
-        <label className="search-box">
-          <Search aria-hidden="true" size={17} />
-          <input
-            aria-label="Buscar clientes"
-            onChange={(event) => updateSearch(event.currentTarget.value)}
-            placeholder="Buscar clientes..."
-            type="search"
-            value={search}
-          />
-        </label>
-      </div>
 
-      <div className="metric-grid" aria-live="polite">
-        <MetricCard label="Clientes activos" value={metrics.active} tone="active" />
-        <MetricCard label="Clientes inactivos" value={metrics.inactive} tone="inactive" />
-        <MetricCard label="Clientes totales" value={metrics.total} tone="total" />
-      </div>
+          <div className="metric-grid" aria-live="polite">
+            <MetricCard label="Clientes activos" value={metrics.active} tone="active" />
+            <MetricCard label="Clientes inactivos" value={metrics.inactive} tone="inactive" />
+            <MetricCard label="Clientes totales" value={metrics.total} tone="total" />
+          </div>
 
-      <div className="customers-card">
+          <div className="customers-card">
         <div className="toolbar">
           <div className="toolbar-left">
             <input
@@ -313,6 +384,24 @@ export function CustomersModule() {
             >
               <FileUp aria-hidden="true" size={15} />
               Carga masiva de clientes
+            </button>
+            <button
+              className="button-secondary"
+              disabled={busy}
+              onClick={() => {
+                const blob = new Blob([createCustomerTemplateCsv()], { type: "text/csv;charset=utf-8" });
+                const url = URL.createObjectURL(blob);
+                const anchor = document.createElement("a");
+                anchor.href = url;
+                anchor.download = "plantilla-clientes.csv";
+                anchor.click();
+                URL.revokeObjectURL(url);
+                setNotice("Plantilla de clientes con ejemplos descargada.");
+              }}
+              type="button"
+            >
+              <ArrowDownToLine aria-hidden="true" size={15} />
+              Plantilla CSV
             </button>
             <button
               className="button-primary"
@@ -414,7 +503,11 @@ export function CustomersModule() {
                 </tr>
               ) : customers.length > 0 ? (
                 customers.map((customer) => (
-                  <tr key={customer.id}>
+                  <tr
+                    className="customer-row-clickable"
+                    key={customer.id}
+                    onClick={() => setDetailsCustomer(customer)}
+                  >
                     <td>
                       <span className={`status-pill ${customer.active ? "active" : "inactive"}`}>
                         {customer.active ? "Activo" : "Inactivo"}
@@ -424,17 +517,28 @@ export function CustomersModule() {
                     <td>
                       <button
                         className="customer-name"
-                        onClick={() => setDetailsCustomer(customer)}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setDetailsCustomer(customer);
+                        }}
                         type="button"
                       >
                         {customer.name}
                       </button>
                     </td>
-                    <td>—</td>
-                    <td>—</td>
-                    <td>—</td>
-                    <td>—</td>
-                    <td>—</td>
+                    <td>{customer.mostPurchasedProduct || "—"}</td>
+                    <td>{customer.lastPurchaseAt ? formatRelativeDate(customer.lastPurchaseAt) : "—"}</td>
+                    <td>{customer.ordersCount && customer.ordersCount > 0 ? customer.ordersCount : "—"}</td>
+                    <td>
+                      {customer.ordersCount && customer.ordersCount > 0
+                        ? formatUsd(customer.totalSpentUsd ?? 0)
+                        : "—"}
+                    </td>
+                    <td>
+                      {customer.ordersCount && customer.ordersCount > 0
+                        ? formatUsd(customer.averageTicketUsd ?? 0)
+                        : "—"}
+                    </td>
                   </tr>
                 ))
               ) : (
@@ -481,27 +585,14 @@ export function CustomersModule() {
           </div>
         </div>
       </div>
+        </>
+      )}
 
       {formCustomer !== null && (
         <CustomerFormDialog
           customer={formCustomer === "new" ? null : formCustomer}
           onClose={() => setFormCustomer(null)}
           onSaved={(customer) => finishSave(customer, formCustomer === "new")}
-        />
-      )}
-
-      {detailsCustomer && (
-        <CustomerDetailsDialog
-          customer={detailsCustomer}
-          onClose={() => setDetailsCustomer(null)}
-          onDelete={() => {
-            setDeleteCustomer(detailsCustomer);
-            setDetailsCustomer(null);
-          }}
-          onEdit={() => {
-            setFormCustomer(detailsCustomer);
-            setDetailsCustomer(null);
-          }}
         />
       )}
 
@@ -736,75 +827,197 @@ function FormField({
   );
 }
 
-function CustomerDetailsDialog({
+function CustomerDetailView({
   customer,
-  onClose,
+  onBack,
   onDelete,
   onEdit,
 }: {
   customer: Customer;
-  onClose: () => void;
+  onBack: () => void;
   onDelete: () => void;
   onEdit: () => void;
 }) {
-  return (
-    <div className="dialog-backdrop" onClick={onClose}>
-      <section
-        aria-labelledby="customer-details-title"
-        aria-modal="true"
-        className="dialog wide"
-        onClick={(event) => event.stopPropagation()}
-        role="dialog"
-      >
-        <div className="dialog-header">
-          <div>
-            <h2 id="customer-details-title">{customer.name}</h2>
-            <p>
-              <span className={`status-pill ${customer.active ? "active" : "inactive"}`}>
-                {customer.active ? "Activo" : "Inactivo"}
-              </span>
-            </p>
-          </div>
-          <button aria-label="Cerrar" className="icon-button" onClick={onClose} type="button">
-            <X size={18} />
-          </button>
-        </div>
-        <div className="dialog-body">
-          <div className="detail-profile">
-            <DetailItem label="Cédula / documento" value={customer.documentId || "—"} />
-            <DetailItem label="Teléfono" value={customer.phone || "—"} />
-            <DetailItem label="Correo" value={customer.email || "—"} />
-            <DetailItem label="Dirección" value={customer.address || "—"} />
-          </div>
-          <section className="history-card" aria-labelledby="purchase-history-title">
-            <h3 id="purchase-history-title">Historial de compras</h3>
-            <p>
-              Todavía no hay compras asociadas. El historial y los productos más comprados se
-              conectarán con el módulo Ventas.
-            </p>
-          </section>
-        </div>
-        <div className="dialog-actions">
-          <button className="button-danger" onClick={onDelete} type="button">
-            Eliminar
-          </button>
-          <button className="button-secondary" onClick={onClose} type="button">
-            Cerrar
-          </button>
-          <button className="button-primary" onClick={onEdit} type="button">
-            Editar
-          </button>
-        </div>
-      </section>
-    </div>
-  );
-}
+  const [detail, setDetail] = useState<CustomerDetailResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-function DetailItem({ label, value }: { label: string; value: string }) {
+  useEffect(() => {
+    const controller = new AbortController();
+
+    fetch(`/api/customers/${customer.id}`, {
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then((res) => responseError(res))
+      .then((body) => {
+        if (!controller.signal.aborted) {
+          setError(null);
+          setDetail(body as CustomerDetailResponse);
+        }
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setError(errorMessage(err));
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [customer.id]);
+
+  const profile = detail?.customer ?? customer;
+  const orders = detail?.orders ?? [];
+  const topProducts = detail?.topProducts ?? [];
+  const avgTicket = detail?.stats.averageTicketUsd ?? customer.averageTicketUsd ?? "0.00";
+  const lastOrderAt = detail?.stats.lastPurchaseAt ?? customer.lastPurchaseAt ?? null;
+
   return (
-    <div className="detail-item">
-      <span>{label}</span>
-      <strong>{value}</strong>
+    <div className="customer-detail-view">
+      <button className="customer-back-link" onClick={onBack} type="button">
+        <ArrowLeft aria-hidden="true" size={16} />
+        <span>Volver a Clientes</span>
+      </button>
+
+      {error && (
+        <div className="notice" role="alert">
+          <AlertCircle aria-hidden="true" size={16} />
+          <span>{error}</span>
+        </div>
+      )}
+
+      <div className="customer-detail-layout">
+        <aside className="customer-profile-card">
+          <div className="customer-profile-head">
+            <h1 id="customers-title">{profile.name}</h1>
+            <span className={`status-pill ${profile.active ? "active" : "inactive"}`}>
+              {profile.active ? "Activo" : "Inactivo"}
+            </span>
+          </div>
+
+          <dl className="customer-profile-meta">
+            <div>
+              <dt>Cédula:</dt>
+              <dd>{profile.documentId || "—"}</dd>
+            </div>
+            <div>
+              <dt>Teléfono:</dt>
+              <dd>{profile.phone || "—"}</dd>
+            </div>
+            <div>
+              <dt>Correo:</dt>
+              <dd>{profile.email || "—"}</dd>
+            </div>
+            <div>
+              <dt>Dirección:</dt>
+              <dd>{profile.address || "—"}</dd>
+            </div>
+          </dl>
+
+          <div className="customer-profile-actions">
+            <button className="button-secondary" onClick={onDelete} type="button">
+              Eliminar
+            </button>
+            <button className="button-secondary" onClick={onEdit} type="button">
+              Editar
+            </button>
+          </div>
+        </aside>
+
+        <div className="customer-detail-main">
+          <section className="customer-detail-card" aria-labelledby="orders-section-title">
+            <div className="customer-detail-card-head">
+              <h2 id="orders-section-title">Órdenes</h2>
+              {orders.length > 0 && (
+                <span className="customer-detail-count">{orders.length} ítems</span>
+              )}
+            </div>
+            <div className="customer-orders-scroll">
+              <table className="customer-orders-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Producto</th>
+                    <th scope="col">Cantidad</th>
+                    <th scope="col">Monto</th>
+                    <th scope="col">Fecha</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {loading ? (
+                    <tr>
+                      <td className="table-empty" colSpan={4}>Cargando órdenes...</td>
+                    </tr>
+                  ) : orders.length > 0 ? (
+                    orders.map((order) => (
+                      <tr key={order.id}>
+                        <td className="customer-order-product">{order.productName}</td>
+                        <td>x{Number.isInteger(order.quantity) ? order.quantity : order.quantity.toFixed(2)}</td>
+                        <td>{formatUsd(order.subtotalUsd)}</td>
+                        <td>{formatRelativeDate(order.createdAt)}</td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr>
+                      <td className="table-empty" colSpan={4}>
+                        Este cliente todavía no tiene órdenes registradas.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="customer-detail-card" aria-labelledby="top-products-title">
+            <h2 id="top-products-title">Productos más comprados</h2>
+            {loading ? (
+              <p className="customer-detail-empty">Cargando productos...</p>
+            ) : topProducts.length > 0 ? (
+              <div className="customer-top-products">
+                {topProducts.map((product, index) => (
+                  <article className="customer-top-product-card" key={`${product.productName}-${index}`}>
+                    <span className="customer-top-product-rank">{index + 1}.</span>
+                    <div className="customer-top-product-info">
+                      <strong title={product.productName}>{product.productName}</strong>
+                      <span>{formatUsd(product.totalUsd)}</span>
+                      <small>
+                        {Number.isInteger(product.totalQuantity)
+                          ? product.totalQuantity
+                          : product.totalQuantity.toFixed(2)}{" "}
+                        {product.unit}
+                      </small>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <p className="customer-detail-empty">
+                Sin productos comprados todavía.
+              </p>
+            )}
+          </section>
+
+          <div className="customer-detail-kpis">
+            <article className="customer-detail-kpi">
+              <div className="customer-detail-kpi-label">
+                <span>Ticket promedio</span>
+                <CircleHelp aria-hidden="true" size={14} />
+              </div>
+              <strong>{formatUsd(avgTicket)}</strong>
+            </article>
+            <article className="customer-detail-kpi">
+              <div className="customer-detail-kpi-label">
+                <span>Última orden</span>
+              </div>
+              <strong>{lastOrderAt ? formatRelativeDate(lastOrderAt) : "Sin órdenes"}</strong>
+            </article>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

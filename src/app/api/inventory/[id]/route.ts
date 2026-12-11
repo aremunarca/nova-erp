@@ -1,8 +1,9 @@
 import { Prisma } from "@/generated/prisma/client";
 import { databaseNotConfigured } from "@/lib/api-error";
+import { guardSession } from "@/lib/http";
 import { inventoryApiError, InventoryDomainError } from "@/lib/inventory-api-error";
 import { inventoryProductUpdateSchema } from "@/lib/inventory-schema";
-import { prisma } from "@/lib/prisma";
+import { getRequestTenantPrisma } from "@/lib/prisma-tenant";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -10,6 +11,8 @@ export async function PATCH(request: Request, { params }: RouteParams) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   let body: unknown;
   try {
@@ -28,6 +31,7 @@ export async function PATCH(request: Request, { params }: RouteParams) {
 
   const { id } = await params;
   try {
+    const { prisma } = await getRequestTenantPrisma(request);
     const product = await prisma.$transaction(async (transaction) => {
       const current = await transaction.product.findUnique({
         where: { id },
@@ -89,13 +93,16 @@ export async function PATCH(request: Request, { params }: RouteParams) {
   }
 }
 
-export async function DELETE(_request: Request, { params }: RouteParams) {
+export async function DELETE(request: Request, { params }: RouteParams) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   const { id } = await params;
   try {
+    const { prisma } = await getRequestTenantPrisma(request);
     const product = await prisma.product.findUnique({
       where: { id },
       select: { id: true, name: true, type: true, stock: true },

@@ -13,6 +13,7 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { SearchableSelect } from "@/components/searchable-select";
 
 type MonthSummary = {
   label: string;
@@ -145,23 +146,28 @@ export function FinancialSummaryModule({
     setRefreshKey((key) => key + 1);
   }
 
+  const activeMonth = useMemo(
+    () => (data ? data.months[month - 1] ?? data.month : null),
+    [data, month],
+  );
+
   const metrics = useMemo<Metric[]>(
     () =>
-      data
+      activeMonth
         ? [
-            { label: "Ingresos", value: data.month.revenue, icon: CircleDollarSign, tone: "positive" },
-            { label: "Costo de productos", value: data.month.productCosts, icon: Boxes, tone: "negative" },
+            { label: "Ingresos", value: activeMonth.revenue, icon: CircleDollarSign, tone: "positive" },
+            { label: "Costo de productos", value: activeMonth.productCosts, icon: Boxes, tone: "negative" },
             {
               label: "Gastos financieros",
-              value: data.month.financialExpenses,
+              value: activeMonth.financialExpenses,
               icon: CreditCard,
               tone: "negative",
             },
-            { label: "Utilidad bruta", value: data.month.grossProfit, icon: TrendingUp, tone: "neutral" },
-            { label: "Utilidad neta", value: data.month.netProfit, icon: TrendingDown, tone: "highlight" },
+            { label: "Utilidad bruta", value: activeMonth.grossProfit, icon: TrendingUp, tone: "neutral" },
+            { label: "Utilidad neta", value: activeMonth.netProfit, icon: TrendingDown, tone: "highlight" },
           ]
         : [],
-    [data],
+    [activeMonth],
   );
 
   const maxProfit = Math.max(
@@ -188,34 +194,32 @@ export function FinancialSummaryModule({
           <p>Resumen del desempeño y capital de tu negocio.</p>
         </div>
         <div className="financial-filters">
-          <label>
+          <div className="financial-filters-field">
             <span>Mes</span>
-            <select
-              aria-label="Mes del resumen financiero"
-              onChange={(event) => changeMonth(Number(event.target.value))}
-              value={month}
-            >
-              {MONTHS.map((name, index) => (
-                <option key={name} value={index + 1}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
+            <SearchableSelect
+              ariaLabel="Mes del resumen financiero"
+              onChange={(val) => changeMonth(Number(val))}
+              options={MONTHS.map((name, index) => ({
+                value: String(index + 1),
+                label: name,
+              }))}
+              searchPlaceholder="Buscar mes..."
+              value={String(month)}
+            />
+          </div>
+          <div className="financial-filters-field">
             <span>Año</span>
-            <select
-              aria-label="Año del resumen financiero"
-              onChange={(event) => changeYear(Number(event.target.value))}
-              value={year}
-            >
-              {Array.from({ length: 6 }, (_, index) => currentYear - index).map((optionYear) => (
-                <option key={optionYear} value={optionYear}>
-                  {optionYear}
-                </option>
-              ))}
-            </select>
-          </label>
+            <SearchableSelect
+              ariaLabel="Año del resumen financiero"
+              onChange={(val) => changeYear(Number(val))}
+              options={Array.from({ length: 6 }, (_, index) => ({
+                value: String(currentYear - index),
+                label: String(currentYear - index),
+              }))}
+              searchPlaceholder="Buscar año..."
+              value={String(year)}
+            />
+          </div>
           <button
             aria-label="Actualizar resumen financiero"
             className="financial-refresh"
@@ -287,8 +291,8 @@ export function FinancialSummaryModule({
             <div aria-label={`Utilidad neta por mes del año ${year}`} className="financial-chart">
               <div aria-hidden="true" className="financial-chart-axis">
                 <span>{formatUsd(maxProfit)}</span>
-                <span>{formatUsd(maxProfit / 2)}</span>
                 <span>$0.00</span>
+                <span>{maxProfit > 0 ? `-${formatUsd(maxProfit)}` : "$0.00"}</span>
               </div>
               <div className="financial-chart-months" role="list">
                 {data.months.map((entry) => {

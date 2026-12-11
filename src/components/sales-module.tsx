@@ -18,6 +18,13 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  DeliveryNoteModal,
+  type DeliveryNoteCompany,
+  type DeliveryNoteSale,
+} from "@/components/delivery-note-modal";
+import { SearchableSelect } from "@/components/searchable-select";
+import { ExchangeRateSelect } from "@/components/exchange-rate-select";
 
 type Product = {
   id: string;
@@ -77,29 +84,54 @@ type ReceiptLine = {
 type PaymentMethod = "CASH" | "CARD" | "TRANSFER";
 type PaymentCurrency = "VES" | "USD";
 
+type BankPaymentMethodOption = {
+  id: string;
+  name: string;
+  commissionPct: string;
+  bankAccountId: string;
+  bankAccountName: string;
+  currency: PaymentCurrency;
+};
+
+type BankAccountSummary = {
+  id: string;
+  name: string;
+  currency: PaymentCurrency;
+  balance: string;
+};
+
+type PaymentChoice = {
+  key: string;
+  label: string;
+  method: PaymentMethod;
+  currency: PaymentCurrency;
+  bankAccountId: string | null;
+  bankPaymentMethodId: string | null;
+  paymentMethodName: string;
+};
+
 type SalePayment = {
   method: PaymentMethod;
   currency: PaymentCurrency;
   amount: string;
+  choiceKey?: string;
+  bankAccountId?: string | null;
+  bankPaymentMethodId?: string | null;
+  paymentMethodName?: string | null;
 };
 
-type PaymentDraft = SalePayment & { id: string };
+type PaymentDraft = SalePayment & { id: string; choiceKey: string };
 
-type CompletedSale = {
-  id: string;
-  number: number;
-  channel: string;
-  paymentCondition?: "CASH" | "CREDIT";
-  customer: { id: string; name: string } | null;
-  pendingAccount?: { id: string; number: number; status: string; balanceUsd: string; balanceBs: string } | null;
-  exchangeRate: string;
-  exchangeRateDate: string;
-  totalUsd: string;
-  totalBs: string;
-  createdAt: string;
-  items: ReceiptLine[];
-  payments: SalePayment[];
+type CompletedSale = DeliveryNoteSale & {
+  exchangeRateDate?: string;
 };
+
+function inferPaymentMethod(name: string): PaymentMethod {
+  const lower = name.toLowerCase();
+  if (/efectivo|caja|cash/.test(lower)) return "CASH";
+  if (/pos|punto|tarjeta|debito|débito|credito|crédito|card/.test(lower)) return "CARD";
+  return "TRANSFER";
+}
 
 type PrintRequest = {
   title: "Cotización" | "Pedido";
@@ -125,9 +157,9 @@ async function responseBody(response: Response) {
   const body: unknown = await response.json();
   const message =
     typeof body === "object" &&
-    body !== null &&
-    "error" in body &&
-    typeof body.error === "string"
+      body !== null &&
+      "error" in body &&
+      typeof body.error === "string"
       ? body.error
       : "La solicitud no pudo completarse.";
 
@@ -174,14 +206,6 @@ function paymentMethodLabel(method: PaymentMethod) {
   }
 }
 
-function isPaymentMethod(value: string): value is PaymentMethod {
-  return value === "CASH" || value === "CARD" || value === "TRANSFER";
-}
-
-function isPaymentCurrency(value: string): value is PaymentCurrency {
-  return value === "VES" || value === "USD";
-}
-
 function paymentAmountInBs(payment: SalePayment, rate: number) {
   const amount = Number(payment.amount);
   if (!Number.isFinite(amount) || amount <= 0) return 0;
@@ -221,8 +245,30 @@ export function SalesModule() {
   const [selectedCategory, setSelectedCategory] = useState<CategoryFilter>("all");
   const [selectedLocation, setSelectedLocation] = useState("");
   const [customerId, setCustomerId] = useState("");
+  const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
+  const [customerModalOpen, setCustomerModalOpen] = useState(false);
+  const [customerForm, setCustomerForm] = useState({
+    name: "",
+    documentId: "",
+    phone: "",
+    email: "",
+    address: "",
+  });
+  const [savingCustomer, setSavingCustomer] = useState(false);
+  const [customerModalError, setCustomerModalError] = useState<string | null>(null);
+  const [customerQuery, setCustomerQuery] = useState("");
+  const [customerMenuOpen, setCustomerMenuOpen] = useState(false);
   const [paymentCondition, setPaymentCondition] = useState<"CASH" | "CREDIT">("CASH");
   const [dueDate, setDueDate] = useState("");
+  const [dueDays, setDueDays] = useState("");
+  const [customRateInput, setCustomRateInput] = useState("");
+  const [applyIva, setApplyIva] = useState(false);
+  const [applyIgtf, setApplyIgtf] = useState(false);
+  const [extraChargeInput, setExtraChargeInput] = useState("");
+  const [saleNotes, setSaleNotes] = useState("");
+  const [changeAccountKey, setChangeAccountKey] = useState("");
+  const [bankMethods, setBankMethods] = useState<BankPaymentMethodOption[]>([]);
+  const [bankAccounts, setBankAccounts] = useState<BankAccountSummary[]>([]);
   const [currency, setCurrency] = useState<Currency>("VES");
   const [cart, setCart] = useState<CartLine[]>([]);
   const [payments, setPayments] = useState<PaymentDraft[]>([]);
@@ -237,8 +283,10 @@ export function SalesModule() {
   const [savingSale, setSavingSale] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [completedSale, setCompletedSale] = useState<CompletedSale | null>(null);
+  const [completedCompany, setCompletedCompany] = useState<DeliveryNoteCompany | null>(null);
   const [printRequest, setPrintRequest] = useState<PrintRequest | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
+  const customerBoxRef = useRef<HTMLDivElement>(null);
   const paymentSequence = useRef(0);
 
   useEffect(() => {
@@ -297,15 +345,28 @@ export function SalesModule() {
 
   useEffect(() => {
     const controller = new AbortController();
-    async function loadCustomers() {
+    const timer = window.setTimeout(async () => {
       setLoadingCustomers(true);
       try {
-        const response = await fetch(
-          "/api/customers?status=active&page=1&pageSize=50",
-          { cache: "no-store", signal: controller.signal },
-        );
+        const params = new URLSearchParams({
+          status: "active",
+          page: "1",
+          pageSize: "50",
+        });
+        const q = customerQuery.trim();
+        const selectedLabel = selectedCustomer
+          ? `${selectedCustomer.name}${selectedCustomer.documentId ? ` · ${selectedCustomer.documentId}` : ""}`
+          : "";
+        if (q && q !== selectedLabel) {
+          params.set("search", q);
+        }
+        const response = await fetch(`/api/customers?${params.toString()}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
         const result = (await responseBody(response)) as CustomerResponse;
         setCustomers(result.customers);
+        setCustomerError(null);
       } catch (error) {
         if (!controller.signal.aborted) {
           setCustomerError(getErrorMessage(error));
@@ -316,11 +377,82 @@ export function SalesModule() {
           setLoadingCustomers(false);
         }
       }
-    }
+    }, 160);
 
-    void loadCustomers();
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [customerQuery, selectedCustomer]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    Promise.all([
+      fetch("/api/bank-payment-methods", { cache: "no-store", signal: controller.signal })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+      fetch("/api/bank-accounts?status=active", { cache: "no-store", signal: controller.signal })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+    ]).then(([methodsBody, accountsBody]) => {
+      if (controller.signal.aborted) return;
+      if (Array.isArray(methodsBody?.methods)) setBankMethods(methodsBody.methods);
+      if (Array.isArray(accountsBody?.accounts)) setBankAccounts(accountsBody.accounts);
+    });
     return () => controller.abort();
-  }, []);
+  }, [catalogVersion]);
+
+  const paymentChoices = useMemo<PaymentChoice[]>(() => {
+    const fromMethods: PaymentChoice[] = bankMethods.map((m) => ({
+      key: `bm:${m.id}`,
+      label: `${m.name} · ${m.bankAccountName} (${m.currency})`,
+      method: inferPaymentMethod(m.name),
+      currency: m.currency,
+      bankAccountId: m.bankAccountId,
+      bankPaymentMethodId: m.id,
+      paymentMethodName: m.name,
+    }));
+    const accountsWithMethods = new Set(bankMethods.map((m) => m.bankAccountId));
+    const fromAccounts: PaymentChoice[] = bankAccounts
+      .filter((a) => !accountsWithMethods.has(a.id))
+      .map((a) => ({
+        key: `ba:${a.id}`,
+        label: `${a.name} (${a.currency})`,
+        method: inferPaymentMethod(a.name),
+        currency: a.currency,
+        bankAccountId: a.id,
+        bankPaymentMethodId: null,
+        paymentMethodName: a.name,
+      }));
+    const fallbacks: PaymentChoice[] = [
+      { key: "raw:CASH:VES", label: "Efectivo (Bs · sin cuenta)", method: "CASH", currency: "VES", bankAccountId: null, bankPaymentMethodId: null, paymentMethodName: "Efectivo Bs" },
+      { key: "raw:CASH:USD", label: "Efectivo (USD · sin cuenta)", method: "CASH", currency: "USD", bankAccountId: null, bankPaymentMethodId: null, paymentMethodName: "Efectivo USD" },
+      { key: "raw:CARD:VES", label: "Tarjeta (Bs · sin cuenta)", method: "CARD", currency: "VES", bankAccountId: null, bankPaymentMethodId: null, paymentMethodName: "Tarjeta" },
+      { key: "raw:TRANSFER:VES", label: "Transferencia (Bs · sin cuenta)", method: "TRANSFER", currency: "VES", bankAccountId: null, bankPaymentMethodId: null, paymentMethodName: "Transferencia" },
+    ];
+    return [...fromMethods, ...fromAccounts, ...fallbacks];
+  }, [bankMethods, bankAccounts]);
+
+  const changeAccountOptions = useMemo(() => {
+    return [
+      { value: "", label: "No descontar de cuenta" },
+      ...bankAccounts.map((a) => ({
+        value: a.id,
+        label: `${a.name} (${a.currency} · ${a.balance})`,
+      })),
+    ];
+  }, [bankAccounts]);
+
+  useEffect(() => {
+    if (!customerMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (customerBoxRef.current && !customerBoxRef.current.contains(event.target as Node)) {
+        setCustomerMenuOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  }, [customerMenuOpen]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -395,19 +527,47 @@ export function SalesModule() {
     cartTotal.totalUsd > 0 &&
     cartTotal.totalBs > 0 &&
     cart.every((line) => {
-    const quantity = Number(line.quantity);
-    return (
-      Number.isFinite(quantity) &&
-      quantity > 0 &&
-      Math.abs(quantity * 1_000 - Math.round(quantity * 1_000)) < 0.000001 &&
-      (line.product.type === "SERVICE" || quantity <= Number(line.product.stock)) &&
-      Number(line.product.priceUsd) > 0
-    );
-  });
+      const quantity = Number(line.quantity);
+      return (
+        Number.isFinite(quantity) &&
+        quantity > 0 &&
+        Math.abs(quantity * 1_000 - Math.round(quantity * 1_000)) < 0.000001 &&
+        (line.product.type === "SERVICE" || quantity <= Number(line.product.stock)) &&
+        Number(line.product.priceUsd) > 0
+      );
+    });
+
+  const parsedCustomRate = Number(customRateInput);
+  const effectiveRate =
+    checkoutOpen && customRateInput.trim() !== "" && Number.isFinite(parsedCustomRate) && parsedCustomRate > 0
+      ? parsedCustomRate
+      : Number(rate?.rate ?? 0);
+  const customRateActive =
+    Boolean(rate) &&
+    customRateInput.trim() !== "" &&
+    Number.isFinite(parsedCustomRate) &&
+    parsedCustomRate > 0 &&
+    Math.abs(parsedCustomRate - Number(rate?.rate ?? 0)) > 0.000001;
+
+  const subtotalUsd = cartTotal.totalUsd;
+  const extraChargeUsd = Math.max(0, roundMoney(Number(extraChargeInput) || 0));
+  const ivaUsd = applyIva ? roundMoney(subtotalUsd * 0.16) : 0;
+  const usdPaidSum = roundMoney(
+    payments.reduce(
+      (sum, payment) => (payment.currency === "USD" ? sum + (Number(payment.amount) || 0) : sum),
+      0,
+    ),
+  );
+  const igtfUsd = applyIgtf ? roundMoney(usdPaidSum * 0.03) : 0;
+  const finalTotalUsd = roundMoney(subtotalUsd + ivaUsd + igtfUsd + extraChargeUsd);
+  const finalTotalBs =
+    applyIva || applyIgtf || extraChargeUsd > 0 || customRateActive
+      ? roundMoney(finalTotalUsd * effectiveRate)
+      : cartTotal.totalBs;
 
   const paymentTotalBs = roundMoney(
     payments.reduce(
-      (total, payment) => total + paymentAmountInBs(payment, Number(rate?.rate ?? 0)),
+      (total, payment) => total + paymentAmountInBs(payment, effectiveRate),
       0,
     ),
   );
@@ -419,23 +579,28 @@ export function SalesModule() {
         amount > 0 &&
         amount <= 1_000_000_000 &&
         Math.abs(amount * 100 - Math.round(amount * 100)) < 0.000001 &&
-        (payment.method === "CASH" || payment.currency === "VES")
+        (Boolean(payment.bankAccountId) || payment.method === "CASH" || payment.currency === "VES")
       );
     });
-  const paymentDifference = roundMoney(cartTotal.totalBs - paymentTotalBs);
+  const paymentDifference = roundMoney(finalTotalBs - paymentTotalBs);
+  const changeBs =
+    paymentCondition === "CASH" && paymentDifference < -0.009
+      ? roundMoney(Math.abs(paymentDifference))
+      : 0;
+  const changeUsd = changeBs > 0 && effectiveRate > 0 ? roundMoney(changeBs / effectiveRate) : 0;
   const paymentValidationMessage =
     paymentCondition === "CREDIT" && !customerId
       ? "Selecciona un cliente para registrar una venta a crédito."
       : paymentCondition === "CASH" && !payments.length
         ? "Agrega al menos un medio de pago."
         : payments.length > 0 && !validPaymentAmounts
-          ? "Los montos deben ser positivos, tener hasta 2 decimales y no superar Bs 1.000.000.000."
-          : !rate
-            ? "La tasa del BCV no está disponible."
-            : paymentCondition === "CASH" && paymentDifference > 0
-              ? `Falta pagar ${formatMoney(paymentDifference, "VES")}.`
-              : paymentDifference < 0
-                ? `Los pagos exceden el total por ${formatMoney(Math.abs(paymentDifference), "VES")}. No se permite vuelto.`
+          ? "Los montos deben ser positivos, tener hasta 2 decimales y no superar 1.000.000.000."
+          : effectiveRate <= 0
+            ? "La tasa de cambio debe ser mayor que cero."
+            : paymentCondition === "CASH" && paymentDifference > 0.02
+              ? `Falta pagar ${formatMoney(paymentDifference, "VES")} (${formatMoney(paymentDifference / effectiveRate, "USD")}).`
+              : paymentCondition === "CREDIT" && paymentDifference < -0.02
+                ? `El abono inicial excede el total por ${formatMoney(Math.abs(paymentDifference), "VES")}.`
                 : null;
   const validPayments = paymentValidationMessage === null;
 
@@ -527,35 +692,77 @@ export function SalesModule() {
     });
   }
 
-  function createPaymentDraft(amount = ""): PaymentDraft {
+  function createPaymentDraft(amountBs = "", amountUsd = ""): PaymentDraft {
     paymentSequence.current += 1;
+    const defaultChoice = paymentChoices[0];
+    const initialAmount =
+      defaultChoice?.currency === "USD" ? amountUsd : amountBs;
     return {
       id: `payment-${paymentSequence.current}`,
-      method: "CASH",
-      currency: "VES",
-      amount,
+      choiceKey: defaultChoice?.key ?? "raw:CASH:VES",
+      method: defaultChoice?.method ?? "CASH",
+      currency: defaultChoice?.currency ?? "VES",
+      bankAccountId: defaultChoice?.bankAccountId ?? null,
+      bankPaymentMethodId: defaultChoice?.bankPaymentMethodId ?? null,
+      paymentMethodName: defaultChoice?.paymentMethodName ?? "Efectivo Bs",
+      amount: initialAmount,
     };
   }
 
-  function updatePayment(paymentId: string, changes: Partial<SalePayment>) {
+  function updatePaymentChoice(paymentId: string, choiceKey: string) {
+    const choice = paymentChoices.find((c) => c.key === choiceKey);
+    if (!choice) return;
     setPayments((current) =>
       current.map((payment) => {
         if (payment.id !== paymentId) return payment;
-        const updated = { ...payment, ...changes };
-        if (updated.method !== "CASH") {
-          if (updated.currency === "USD") updated.amount = "";
-          updated.currency = "VES";
-        }
-        return updated;
+        const currencyChanged = payment.currency !== choice.currency;
+        const nextAmount =
+          currencyChanged && current.length === 1 && paymentCondition === "CASH"
+            ? (choice.currency === "USD" ? finalTotalUsd : finalTotalBs).toFixed(2)
+            : currencyChanged
+              ? ""
+              : payment.amount;
+        return {
+          ...payment,
+          choiceKey: choice.key,
+          method: choice.method,
+          currency: choice.currency,
+          bankAccountId: choice.bankAccountId,
+          bankPaymentMethodId: choice.bankPaymentMethodId,
+          paymentMethodName: choice.paymentMethodName,
+          amount: nextAmount,
+        };
       }),
     );
   }
 
+  function updatePaymentAmount(paymentId: string, amount: string) {
+    setPayments((current) =>
+      current.map((payment) => (payment.id === paymentId ? { ...payment, amount } : payment)),
+    );
+  }
+
+  function updateDueDays(rawDays: string) {
+    setDueDays(rawDays);
+    const days = Number.parseInt(rawDays, 10);
+    if (Number.isFinite(days) && days >= 0 && days <= 3650) {
+      const target = new Date();
+      target.setUTCDate(target.getUTCDate() + days);
+      setDueDate(target.toISOString().slice(0, 10));
+    } else if (rawDays === "") {
+      setDueDate("");
+    }
+  }
+
   async function completeSale() {
-    if (!validCart || !validPayments || !rate) return;
+    if (!validCart || !validPayments || effectiveRate <= 0) return;
 
     setSavingSale(true);
     setSaleError(null);
+    const changeAccount = changeAccountKey
+      ? bankAccounts.find((a) => a.id === changeAccountKey) ?? null
+      : null;
+
     try {
       const response = await fetch("/api/sales", {
         method: "POST",
@@ -564,24 +771,52 @@ export function SalesModule() {
           customerId: customerId || null,
           paymentCondition,
           dueDate: paymentCondition === "CREDIT" && dueDate ? dueDate : null,
+          customExchangeRate: customRateActive ? effectiveRate : null,
+          applyIva,
+          applyIgtf,
+          extraChargeUsd,
+          notes: saleNotes.trim() || null,
+          change:
+            changeBs > 0 && changeAccount
+              ? {
+                bankAccountId: changeAccount.id,
+                paymentMethodName: changeAccount.name,
+                currency: changeAccount.currency,
+              }
+              : null,
           items: cart.map((line) => ({
             productId: line.product.id,
             quantity: Number(line.quantity),
           })),
-          payments: payments.map(({ method, currency, amount }) => ({
-            method,
-            currency,
-            amount: Number(amount),
-          })),
+          payments: payments.map(
+            ({ method, currency: payCurrency, amount, bankAccountId, bankPaymentMethodId, paymentMethodName }) => ({
+              method,
+              currency: payCurrency,
+              amount: Number(amount),
+              bankAccountId: bankAccountId ?? null,
+              bankPaymentMethodId: bankPaymentMethodId ?? null,
+              paymentMethodName: paymentMethodName ?? null,
+            }),
+          ),
         }),
       });
-      const result = (await responseBody(response)) as { sale: CompletedSale };
+      const result = (await responseBody(response)) as {
+        sale: CompletedSale;
+        company?: DeliveryNoteCompany | null;
+      };
       setCompletedSale(result.sale);
+      setCompletedCompany(result.company ?? null);
       setCheckoutOpen(false);
       setCart([]);
       setPayments([]);
       setPaymentCondition("CASH");
       setDueDate("");
+      setDueDays("");
+      setApplyIva(false);
+      setApplyIgtf(false);
+      setExtraChargeInput("");
+      setSaleNotes("");
+      setChangeAccountKey("");
       setPage(1);
       setProducts([]);
       setCatalogVersion((current) => current + 1);
@@ -593,26 +828,15 @@ export function SalesModule() {
     }
   }
 
-  function printSale(sale: CompletedSale, size: PrintRequest["size"]) {
-    setPrintRequest({
-      title: "Pedido",
-      number: String(sale.number),
-      date: sale.createdAt,
-      customer: sale.customer?.name ?? "Sin cliente",
-      exchangeRate: sale.exchangeRate,
-      totalUsd: sale.totalUsd,
-      totalBs: sale.totalBs,
-      items: sale.items,
-      payments: sale.payments,
-      size,
-    });
-  }
-
   function startNewOrder() {
     setCompletedSale(null);
+    setCompletedCompany(null);
     setSaleError(null);
     setNotice(null);
     setCustomerId("");
+    setSelectedCustomer(null);
+    setCustomerQuery("");
+    setCustomerMenuOpen(false);
   }
 
   const filteredRecentProducts =
@@ -622,687 +846,955 @@ export function SalesModule() {
 
   return (
     <section className="sales-page" aria-labelledby="sales-title">
-      <div className="module-heading sales-module-heading">
-        <div>
-          <div className="module-title">
-            <ShoppingCart aria-hidden="true" size={24} />
-            <h1 id="sales-title">Ventas</h1>
+      {!checkoutOpen ? (
+        <>
+          <div className="module-heading sales-module-heading">
+            <div>
+              <div className="module-title">
+                <ShoppingCart aria-hidden="true" size={24} />
+                <h1 id="sales-title">Ventas</h1>
+              </div>
+              <p>Punto de venta del comercio.</p>
+            </div>
           </div>
-          <p>Punto de venta del comercio.</p>
-        </div>
-      </div>
-      <div className="sales-toolbar">
-        <div className="sales-context">
-          <div className="sales-context-item">
-            <ShoppingCart aria-hidden="true" size={19} />
-            <span>
-              <small>Canal de pedidos</small>
-              <strong>PRINCIPAL</strong>
-            </span>
-            <ChevronDown aria-hidden="true" size={14} />
-          </div>
-          <label className="sales-context-item location-filter">
-            <Package aria-hidden="true" size={17} />
-            <span>
-              <small>Ubicación</small>
-              <select
-                aria-label="Filtrar por ubicación"
-                onChange={(event) =>
-                  changeFilters(() => setSelectedLocation(event.currentTarget.value))
-                }
-                value={selectedLocation}
+          <div className="sales-toolbar">
+            <div className="sales-context">
+              {/*
+              <div className="sales-context-item">
+                <ShoppingCart aria-hidden="true" size={19} />
+                <span>
+                  <small>Canal de pedidos</small>
+                  <strong>PRINCIPAL</strong>
+                </span>
+                <ChevronDown aria-hidden="true" size={14} />
+              </div>
+              */}
+              <div className="sales-context-item location-filter">
+                <Package aria-hidden="true" size={17} />
+                <span>
+                  <small>Ubicación</small>
+                  <SearchableSelect
+                    ariaLabel="Filtrar por ubicación"
+                    onChange={(val) => changeFilters(() => setSelectedLocation(val))}
+                    options={[
+                      { value: "", label: "TODAS" },
+                      ...locations.map((location) => ({ value: location, label: location })),
+                    ]}
+                    searchPlaceholder="Buscar ubicación..."
+                    value={selectedLocation}
+                  />
+                </span>
+              </div>
+            </div>
+            <div className="sales-toolbar-actions">
+              <a
+                className="sales-help"
+                href="https://www.bcv.org.ve/estadisticas/tipo-cambio-de-referencia-smc"
+                rel="noreferrer"
+                target="_blank"
+                title="Consultar tasa oficial en el sitio del BCV"
               >
-                <option value="">TODAS</option>
-                {locations.map((location) => (
-                  <option key={location} value={location}>
-                    {location}
-                  </option>
-                ))}
-              </select>
-            </span>
-            <ChevronDown aria-hidden="true" size={14} />
-          </label>
-        </div>
-        <div className="sales-toolbar-actions">
-          <a
-            className="sales-help"
-            href="https://www.bcv.org.ve/estadisticas/tipo-cambio-de-referencia-smc"
-            rel="noreferrer"
-            target="_blank"
-            title="Consultar tasa oficial en el sitio del BCV"
-          >
-            <CircleHelp aria-hidden="true" size={15} />
-            Ayuda
-          </a>
-          <button
-            aria-label={`Cambiar moneda de visualización a ${currency === "VES" ? "dólares" : "bolívares"}`}
-            aria-pressed={currency === "VES"}
-            className="currency-toggle"
-            onClick={() => setCurrency((current) => (current === "VES" ? "USD" : "VES"))}
-            type="button"
-          >
-            <span className={currency === "USD" ? "selected" : ""}>$</span>
-            <span className="currency-toggle-track">
-              <span />
-            </span>
-            <span className={currency === "VES" ? "selected" : ""}>Bs</span>
-          </button>
-          <div className="bcv-rate" aria-live="polite">
-            <span>Tasa de cambio (Bs/$)</span>
-            <strong>{rate ? formatNumber(Number(rate.rate), 4) : loadingRate ? "…" : "—"}</strong>
-            <button
-              aria-label="Actualizar tasa BCV"
-              className="rate-refresh"
-              disabled={loadingRate}
-              onClick={() => {
-                setLoadingRate(true);
-                setRateError(null);
-                void fetch("/api/exchange-rate", { cache: "no-store" })
-                  .then(responseBody)
-                  .then((result) => setRate(result as ExchangeRate))
-                  .catch((error: unknown) => setRateError(getErrorMessage(error)))
-                  .finally(() => setLoadingRate(false));
-              }}
-              type="button"
-            >
-              <RefreshCw aria-hidden="true" size={13} />
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {rateError && (
-        <SalesError
-          link={rate?.sourceUrl ?? "https://www.bcv.org.ve/estadisticas/tipo-cambio-de-referencia-smc"}
-          message={rateError}
-        />
-      )}
-      {productError && <SalesError message={productError} />}
-      {customerError && customerError !== productError && (
-        <SalesError message={customerError} />
-      )}
-      {saleError && <SalesError message={saleError} />}
-      {notice && (
-        <div className="sales-notice success" role="status">
-          <Check aria-hidden="true" size={16} />
-          <span>{notice}</span>
-          <button
-            aria-label="Cerrar aviso"
-            className="sales-notice-close"
-            onClick={() => setNotice(null)}
-            type="button"
-          >
-            <X size={14} />
-          </button>
-        </div>
-      )}
-
-      <div className="sales-layout">
-        <div className="sales-catalog">
-          <div className="sales-category-tabs" aria-label="Categorías de productos">
-            <button
-              aria-pressed={selectedCategory === "all"}
-              className={selectedCategory === "all" ? "selected" : ""}
-              onClick={() => changeFilters(() => setSelectedCategory("all"))}
-              type="button"
-            >
-              Todo
-            </button>
-            <button
-              aria-pressed={selectedCategory === "Materia Prima"}
-              className={selectedCategory === "Materia Prima" ? "selected" : ""}
-              onClick={() => changeFilters(() => setSelectedCategory("Materia Prima"))}
-              type="button"
-            >
-              Materia Prima
-            </button>
-            <button
-              aria-pressed={selectedCategory === "uncategorized"}
-              className={selectedCategory === "uncategorized" ? "selected" : ""}
-              onClick={() => changeFilters(() => setSelectedCategory("uncategorized"))}
-              type="button"
-            >
-              Sin Categoría
-            </button>
-            {allCategories.map((category) => (
+                <CircleHelp aria-hidden="true" size={15} />
+                Ayuda
+              </a>
               <button
-                aria-pressed={selectedCategory === category}
-                className={selectedCategory === category ? "selected" : ""}
-                key={category}
-                onClick={() => changeFilters(() => setSelectedCategory(category))}
+                aria-label={`Cambiar moneda de visualización a ${currency === "VES" ? "dólares" : "bolívares"}`}
+                aria-pressed={currency === "VES"}
+                className="currency-toggle"
+                onClick={() => setCurrency((current) => (current === "VES" ? "USD" : "VES"))}
                 type="button"
               >
-                {category}
+                <span className={currency === "USD" ? "selected" : ""}>$</span>
+                <span className="currency-toggle-track">
+                  <span />
+                </span>
+                <span className={currency === "VES" ? "selected" : ""}>Bs</span>
               </button>
-            ))}
+              <div className="bcv-rate" aria-live="polite">
+                <span>Tasa de cambio (Bs/$)</span>
+                <strong>{rate ? formatNumber(Number(rate.rate), 4) : loadingRate ? "…" : "—"}</strong>
+                <button
+                  aria-label="Actualizar tasa BCV"
+                  className="rate-refresh"
+                  disabled={loadingRate}
+                  onClick={() => {
+                    setLoadingRate(true);
+                    setRateError(null);
+                    void fetch("/api/exchange-rate", { cache: "no-store" })
+                      .then(responseBody)
+                      .then((result) => setRate(result as ExchangeRate))
+                      .catch((error: unknown) => setRateError(getErrorMessage(error)))
+                      .finally(() => setLoadingRate(false));
+                  }}
+                  type="button"
+                >
+                  <RefreshCw aria-hidden="true" size={13} />
+                </button>
+              </div>
+            </div>
           </div>
 
-          <div className="sales-search-row">
-            <label className="sales-search">
-              <Search aria-hidden="true" size={17} />
-              <input
-                aria-label="Buscar productos"
-                onChange={(event) =>
-                  changeFilters(() => setSearch(event.currentTarget.value))
-                }
-                placeholder="Buscar productos..."
-                ref={searchInput}
-                type="search"
-                value={search}
-              />
-            </label>
-            <button
-              className="sales-scan-button"
-              onClick={() => searchInput.current?.focus()}
-              type="button"
-            >
-              <Barcode aria-hidden="true" size={16} />
-              Escanear
-            </button>
-          </div>
-
-          {filteredRecentProducts.length > 0 && (
-            <ProductSection
-              currency={currency}
-              loading={false}
-              onAdd={addProduct}
-              products={filteredRecentProducts}
-              rate={rate?.rate ?? null}
-              title="Recientes"
+          {rateError && (
+            <SalesError
+              link={rate?.sourceUrl ?? "https://www.bcv.org.ve/estadisticas/tipo-cambio-de-referencia-smc"}
+              message={rateError}
             />
           )}
-
-          <ProductSection
-            currency={currency}
-            loading={loadingProducts}
-            onAdd={addProduct}
-            products={products}
-            rate={rate?.rate ?? null}
-            title={search || selectedCategory !== "all" || selectedLocation ? "Productos encontrados" : "Productos"}
-          />
-
-          {!productError && !loadingProducts && products.length === 0 && (
-            <div className="sales-empty-products">
-              <Package aria-hidden="true" size={29} />
-              <strong>
-                {search || selectedCategory !== "all" || selectedLocation
-                  ? "No hay productos que coincidan."
-                  : "Todavía no hay productos activos."}
-              </strong>
-              <span>
-                El catálogo y las existencias se administrarán desde el módulo Inventario.
-              </span>
-            </div>
+          {productError && <SalesError message={productError} />}
+          {customerError && customerError !== productError && (
+            <SalesError message={customerError} />
           )}
-          {productError && !loadingProducts && (
-            <div className="sales-empty-products" role="status">
-              <Package aria-hidden="true" size={29} />
-              <strong>Catálogo no disponible.</strong>
-              <span>Verifica la conexión con la base de datos e inténtalo de nuevo.</span>
+          {saleError && <SalesError message={saleError} />}
+          {notice && (
+            <div className="sales-notice success" role="status">
+              <Check aria-hidden="true" size={16} />
+              <span>{notice}</span>
+              <button
+                aria-label="Cerrar aviso"
+                className="sales-notice-close"
+                onClick={() => setNotice(null)}
+                type="button"
+              >
+                <X size={14} />
+              </button>
             </div>
           )}
 
-          {hasMore && (
-            <button
-              className="sales-load-more"
-              disabled={loadingMore}
-              onClick={() => setPage((current) => current + 1)}
-              type="button"
-            >
-              {loadingMore ? "Cargando..." : "Cargar más productos"}
-            </button>
-          )}
-          {!productError && totalProducts > 0 && (
-            <p className="sales-product-count">
-              Mostrando {Math.min(products.length, totalProducts)} de {totalProducts} productos
-            </p>
-          )}
-        </div>
-
-        <aside className="sales-order" aria-labelledby="sales-order-title">
-          <div className="sales-order-heading">
-            <h2 id="sales-order-title">
-              <ShoppingCart aria-hidden="true" size={18} />
-              Pedido
-            </h2>
-            <span>{cart.length} {cart.length === 1 ? "producto" : "productos"}</span>
-          </div>
-
-          <label className="sales-customer-select">
-            <UserRound aria-hidden="true" size={16} />
-            <select
-              aria-label="Cliente del pedido"
-              disabled={loadingCustomers || customers.length === 0}
-              onChange={(event) => setCustomerId(event.currentTarget.value)}
-              value={customerId}
-            >
-              <option value="">
-                {loadingCustomers ? "Cargando clientes..." : "Sin cliente"}
-              </option>
-              {customers.map((customer) => (
-                <option key={customer.id} value={customer.id}>
-                  {customer.name}{customer.documentId ? ` · ${customer.documentId}` : ""}
-                </option>
-              ))}
-            </select>
-            <ChevronDown aria-hidden="true" size={15} />
-          </label>
-
-          <div className="sales-rate-note">
-            <span>Tasa de cambio (Bs/$)</span>
-            <strong>{rate ? formatNumber(Number(rate.rate), 4) : "No disponible"}</strong>
-            {rate && (
-              <a href={rate.sourceUrl} rel="noreferrer" target="_blank">
-                BCV · {formatDate(rate.date)}
-              </a>
-            )}
-            {!rate && loadingRate && <span>Consultando fuente oficial…</span>}
-          </div>
-
-          <div className="sales-cart-lines" aria-live="polite">
-            {cart.length === 0 ? (
-              <div className="sales-empty-cart">
-                <div className="sales-empty-cart-icon">
-                  <ShoppingCart aria-hidden="true" size={24} />
-                </div>
-                <span>Agrega productos al pedido</span>
+          <div className="sales-layout">
+            <div className="sales-catalog">
+              <div className="sales-category-tabs" aria-label="Categorías de productos">
+                <button
+                  aria-pressed={selectedCategory === "all"}
+                  className={selectedCategory === "all" ? "selected" : ""}
+                  onClick={() => changeFilters(() => setSelectedCategory("all"))}
+                  type="button"
+                >
+                  Todo
+                </button>
+                <button
+                  aria-pressed={selectedCategory === "Materia Prima"}
+                  className={selectedCategory === "Materia Prima" ? "selected" : ""}
+                  onClick={() => changeFilters(() => setSelectedCategory("Materia Prima"))}
+                  type="button"
+                >
+                  Materia Prima
+                </button>
+                <button
+                  aria-pressed={selectedCategory === "uncategorized"}
+                  className={selectedCategory === "uncategorized" ? "selected" : ""}
+                  onClick={() => changeFilters(() => setSelectedCategory("uncategorized"))}
+                  type="button"
+                >
+                  Sin Categoría
+                </button>
+                {allCategories.map((category) => (
+                  <button
+                    aria-pressed={selectedCategory === category}
+                    className={selectedCategory === category ? "selected" : ""}
+                    key={category}
+                    onClick={() => changeFilters(() => setSelectedCategory(category))}
+                    type="button"
+                  >
+                    {category}
+                  </button>
+                ))}
               </div>
-            ) : (
-              cart.map((line) => (
-                <CartRow
+
+              <div className="sales-search-row">
+                <label className="sales-search">
+                  <Search aria-hidden="true" size={17} />
+                  <input
+                    aria-label="Buscar productos"
+                    onChange={(event) =>
+                      changeFilters(() => setSearch(event.currentTarget.value))
+                    }
+                    placeholder="Buscar productos..."
+                    ref={searchInput}
+                    type="search"
+                    value={search}
+                  />
+                </label>
+                <button
+                  className="sales-scan-button"
+                  onClick={() => searchInput.current?.focus()}
+                  type="button"
+                >
+                  <Barcode aria-hidden="true" size={16} />
+                  Escanear
+                </button>
+              </div>
+
+              {filteredRecentProducts.length > 0 && (
+                <ProductSection
                   currency={currency}
-                  key={line.product.id}
-                  line={line}
-                  onAdjust={adjustQuantity}
-                  onRemove={() =>
-                    setCart((current) =>
-                      current.filter((entry) => entry.product.id !== line.product.id),
-                    )
-                  }
-                  onUpdate={updateQuantity}
+                  loading={false}
+                  onAdd={addProduct}
+                  products={filteredRecentProducts}
                   rate={rate?.rate ?? null}
+                  title="Recientes"
                 />
-              ))
-            )}
+              )}
+
+              <ProductSection
+                currency={currency}
+                loading={loadingProducts}
+                onAdd={addProduct}
+                products={products}
+                rate={rate?.rate ?? null}
+                title={search || selectedCategory !== "all" || selectedLocation ? "Productos encontrados" : "Productos"}
+              />
+
+              {!productError && !loadingProducts && products.length === 0 && (
+                <div className="sales-empty-products">
+                  <Package aria-hidden="true" size={29} />
+                  <strong>
+                    {search || selectedCategory !== "all" || selectedLocation
+                      ? "No hay productos que coincidan."
+                      : "Todavía no hay productos activos."}
+                  </strong>
+                  <span>
+                    El catálogo y las existencias se administrarán desde el módulo Inventario.
+                  </span>
+                </div>
+              )}
+              {productError && !loadingProducts && (
+                <div className="sales-empty-products" role="status">
+                  <Package aria-hidden="true" size={29} />
+                  <strong>Catálogo no disponible.</strong>
+                  <span>Verifica la conexión con la base de datos e inténtalo de nuevo.</span>
+                </div>
+              )}
+
+              {hasMore && (
+                <button
+                  className="sales-load-more"
+                  disabled={loadingMore}
+                  onClick={() => setPage((current) => current + 1)}
+                  type="button"
+                >
+                  {loadingMore ? "Cargando..." : "Cargar más productos"}
+                </button>
+              )}
+              {!productError && totalProducts > 0 && (
+                <p className="sales-product-count">
+                  Mostrando {Math.min(products.length, totalProducts)} de {totalProducts} productos
+                </p>
+              )}
+            </div>
+
+            <aside className="sales-order" aria-labelledby="sales-order-title">
+              <div className="sales-order-heading">
+                <h2 id="sales-order-title">
+                  <ShoppingCart aria-hidden="true" size={18} />
+                  Pedido
+                </h2>
+                <span>{cart.length} {cart.length === 1 ? "producto" : "productos"}</span>
+              </div>
+
+              <div className="sales-customer-picker" ref={customerBoxRef}>
+                <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: "6px" }}>
+                  <button
+                    className="button-secondary"
+                    onClick={() => {
+                      setCustomerModalError(null);
+                      setCustomerModalOpen(true);
+                    }}
+                    style={{ padding: "4px 10px", fontSize: "12px" }}
+                    type="button"
+                  >
+                    + Registrar cliente
+                  </button>
+                </div>
+                <div className="sales-customer-select">
+                  <UserRound aria-hidden="true" size={16} />
+                  <input
+                    aria-label="Buscar cliente por cédula o nombre"
+                    aria-expanded={customerMenuOpen}
+                    autoComplete="off"
+                    onChange={(event) => {
+                      const val = event.currentTarget.value;
+                      setCustomerQuery(val);
+                      setCustomerMenuOpen(true);
+                      if (!val.trim()) {
+                        setCustomerId("");
+                        setSelectedCustomer(null);
+                      }
+                    }}
+                    onFocus={() => setCustomerMenuOpen(true)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") setCustomerMenuOpen(false);
+                    }}
+                    placeholder={loadingCustomers ? "Cargando clientes..." : "Buscar por cédula o nombre (Sin cliente)"}
+                    type="text"
+                    value={customerQuery}
+                  />
+                  {(customerId || customerQuery) ? (
+                    <button
+                      aria-label="Limpiar cliente"
+                      className="sales-customer-clear"
+                      onClick={() => {
+                        setCustomerId("");
+                        setSelectedCustomer(null);
+                        setCustomerQuery("");
+                        setCustomerMenuOpen(false);
+                      }}
+                      type="button"
+                    >
+                      <X size={14} />
+                    </button>
+                  ) : (
+                    <button
+                      aria-label="Mostrar lista de clientes"
+                      className="sales-customer-clear"
+                      onClick={() => setCustomerMenuOpen((open) => !open)}
+                      type="button"
+                    >
+                      <ChevronDown aria-hidden="true" size={15} />
+                    </button>
+                  )}
+                </div>
+
+                {customerMenuOpen && (
+                  <ul className="sales-customer-list" role="listbox" aria-label="Clientes">
+                    <li>
+                      <button
+                        className={`sales-customer-option ${customerId === "" ? "selected" : ""}`}
+                        onClick={() => {
+                          setCustomerId("");
+                          setSelectedCustomer(null);
+                          setCustomerQuery("");
+                          setCustomerMenuOpen(false);
+                        }}
+                        type="button"
+                      >
+                        <span>Sin cliente</span>
+                      </button>
+                    </li>
+                    {customers
+                      .filter((c) => {
+                        const q = customerQuery.trim().toLowerCase();
+                        if (
+                          !q ||
+                          (selectedCustomer &&
+                            q ===
+                            `${selectedCustomer.name}${selectedCustomer.documentId ? ` · ${selectedCustomer.documentId}` : ""}`.toLowerCase())
+                        ) {
+                          return true;
+                        }
+                        return (
+                          c.name.toLowerCase().includes(q) ||
+                          (c.documentId ?? "").toLowerCase().includes(q)
+                        );
+                      })
+                      .map((customer) => (
+                        <li key={customer.id}>
+                          <button
+                            className={`sales-customer-option ${customerId === customer.id ? "selected" : ""}`}
+                            onClick={() => {
+                              setCustomerId(customer.id);
+                              setSelectedCustomer(customer);
+                              setCustomerQuery(
+                                `${customer.name}${customer.documentId ? ` · ${customer.documentId}` : ""}`,
+                              );
+                              setCustomerMenuOpen(false);
+                            }}
+                            type="button"
+                          >
+                            <span>{customer.name}</span>
+                            {customer.documentId && <small>{customer.documentId}</small>}
+                          </button>
+                        </li>
+                      ))}
+                    {!loadingCustomers &&
+                      customers.filter((c) => {
+                        const q = customerQuery.trim().toLowerCase();
+                        if (
+                          !q ||
+                          (selectedCustomer &&
+                            q ===
+                            `${selectedCustomer.name}${selectedCustomer.documentId ? ` · ${selectedCustomer.documentId}` : ""}`.toLowerCase())
+                        ) {
+                          return true;
+                        }
+                        return (
+                          c.name.toLowerCase().includes(q) ||
+                          (c.documentId ?? "").toLowerCase().includes(q)
+                        );
+                      }).length === 0 && (
+                        <li className="sales-customer-empty">No se encontraron clientes</li>
+                      )}
+                  </ul>
+                )}
+              </div>
+
+              <div className="sales-rate-note">
+                <span>Tasa de cambio (Bs/$)</span>
+                <strong>{rate ? formatNumber(Number(rate.rate), 4) : "No disponible"}</strong>
+                {rate && (
+                  <a href={rate.sourceUrl} rel="noreferrer" target="_blank">
+                    BCV · {formatDate(rate.date)}
+                  </a>
+                )}
+                {!rate && loadingRate && <span>Consultando fuente oficial…</span>}
+              </div>
+
+              <div className="sales-cart-lines" aria-live="polite">
+                {cart.length === 0 ? (
+                  <div className="sales-empty-cart">
+                    <div className="sales-empty-cart-icon">
+                      <ShoppingCart aria-hidden="true" size={24} />
+                    </div>
+                    <span>Agrega productos al pedido</span>
+                  </div>
+                ) : (
+                  cart.map((line) => (
+                    <CartRow
+                      currency={currency}
+                      key={line.product.id}
+                      line={line}
+                      onAdjust={adjustQuantity}
+                      onRemove={() =>
+                        setCart((current) =>
+                          current.filter((entry) => entry.product.id !== line.product.id),
+                        )
+                      }
+                      onUpdate={updateQuantity}
+                      rate={rate?.rate ?? null}
+                    />
+                  ))
+                )}
+              </div>
+
+              <div className="sales-order-footer">
+                <div className="sales-total-row">
+                  <span>Subtotal</span>
+                  <div>
+                    <strong>
+                      {currency === "VES" && !rate
+                        ? "—"
+                        : formatMoney(currency === "VES" ? cartTotal.totalBs : cartTotal.totalUsd, currency)}
+                    </strong>
+                    <small>
+                      {currency === "VES"
+                        ? formatMoney(cartTotal.totalUsd, "USD")
+                        : rate
+                          ? formatMoney(cartTotal.totalBs, "VES")
+                          : "—"}
+                    </small>
+                  </div>
+                </div>
+                <div className="sales-total-row grand-total">
+                  <span>Total</span>
+                  <strong>
+                    {currency === "VES" && !rate
+                      ? "—"
+                      : formatMoney(currency === "VES" ? cartTotal.totalBs : cartTotal.totalUsd, currency)}
+                  </strong>
+                </div>
+                <button
+                  className="sales-checkout-button"
+                  disabled={!validCart || !rate || loadingRate || savingSale}
+                  onClick={() => {
+                    setSaleError(null);
+                    setCustomRateInput(rate ? rate.rate : "");
+                    setApplyIva(false);
+                    setApplyIgtf(false);
+                    setExtraChargeInput("");
+                    setSaleNotes("");
+                    setChangeAccountKey("");
+                    setPayments([
+                      createPaymentDraft(cartTotal.totalBs.toFixed(2), cartTotal.totalUsd.toFixed(2)),
+                    ]);
+                    setCheckoutOpen(true);
+                  }}
+                  type="button"
+                >
+                  <span>Ir al pago</span>
+                  <strong>
+                    {currency === "VES" && !rate
+                      ? "—"
+                      : formatMoney(currency === "VES" ? cartTotal.totalBs : cartTotal.totalUsd, currency)}
+                  </strong>
+                </button>
+                <button
+                  className="sales-quote-button"
+                  disabled={!validCart || !rate}
+                  onClick={requestQuote}
+                  title="Imprime o guarda la cotización como PDF"
+                  type="button"
+                >
+                  Descargar cotización
+                </button>
+              </div>
+            </aside>
+          </div>
+        </>
+      ) : (
+        <div className="sales-checkout-page" aria-labelledby="sales-checkout-title">
+          <div className="sales-checkout-page-header">
+            <button
+              className="button-secondary"
+              disabled={savingSale}
+              onClick={() => setCheckoutOpen(false)}
+              type="button"
+            >
+              ← Volver al pedido
+            </button>
+            <div>
+              <h1 id="sales-checkout-title">Confirmar pedido</h1>
+              <p>Verifica los datos antes de registrar la venta.</p>
+            </div>
           </div>
 
-          <div className="sales-order-footer">
-            <div className="sales-total-row">
-              <span>Subtotal</span>
-              <div>
-                <strong>
-                  {currency === "VES" && !rate
-                    ? "—"
-                    : formatMoney(currency === "VES" ? cartTotal.totalBs : cartTotal.totalUsd, currency)}
-                </strong>
-                <small>
-                  {currency === "VES"
-                    ? formatMoney(cartTotal.totalUsd, "USD")
-                    : rate
-                      ? formatMoney(cartTotal.totalBs, "VES")
-                      : "—"}
-                </small>
+          <div className="sales-checkout-page-grid">
+            <div className="sales-checkout-card">
+              <div className="sales-checkout-summary">
+                <div>
+                  <span>Cliente</span>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flex: 1, justifyContent: "flex-end", minWidth: 0 }}>
+                    <div style={{ flex: 1, maxWidth: "280px", minWidth: "180px" }}>
+                      <SearchableSelect
+                        ariaLabel="Cliente"
+                        onChange={(value) => {
+                          setCustomerId(value);
+                          const found = customers.find((c) => c.id === value) ?? null;
+                          setSelectedCustomer(found);
+                          setCustomerQuery(
+                            found ? `${found.name}${found.documentId ? ` · ${found.documentId}` : ""}` : "",
+                          );
+                        }}
+                        options={[
+                          { value: "", label: "Sin cliente", keywords: "sin cliente" },
+                          ...customers.map((customer) => ({
+                            value: customer.id,
+                            label: `${customer.name}${customer.documentId ? ` · ${customer.documentId}` : ""}`,
+                            keywords: `${customer.name} ${customer.documentId ?? ""}`,
+                          })),
+                        ]}
+                        placeholder="Sin cliente"
+                        searchPlaceholder="Buscar por cédula o nombre..."
+                        value={customerId}
+                      />
+                    </div>
+                    <button
+                      className="button-secondary"
+                      onClick={() => {
+                        setCustomerModalError(null);
+                        setCustomerModalOpen(true);
+                      }}
+                      style={{ padding: "8px 12px", fontSize: "12px", whiteSpace: "nowrap" }}
+                      type="button"
+                    >
+                      + Registrar cliente
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <span>Productos</span>
+                  <strong>{cartTotal.lines.length}</strong>
+                </div>
+                <div>
+                  <label htmlFor="checkout-exchange-rate">Tasa de cambio (Bs/$)</label>
+                  <ExchangeRateSelect
+                    ariaLabel="Tasa de cambio (Bs/$)"
+                    onChange={setCustomRateInput}
+                    value={customRateInput}
+                  />
+                </div>
+                <div className="checkout-extras-box">
+                  <div className="checkout-tax-toggles">
+                    <label className="checkout-tax-check">
+                      <input
+                        checked={applyIva}
+                        onChange={(e) => setApplyIva(e.currentTarget.checked)}
+                        type="checkbox"
+                      />
+                      <span>Aplicar IVA (16%)</span>
+                    </label>
+                    <label className="checkout-tax-check">
+                      <input
+                        checked={applyIgtf}
+                        onChange={(e) => setApplyIgtf(e.currentTarget.checked)}
+                        type="checkbox"
+                      />
+                      <span>Aplicar IGTF (3% USD)</span>
+                    </label>
+                  </div>
+                  <div className="checkout-extra-charge">
+                    <label htmlFor="checkout-extra-usd">Cargo extra (USD)</label>
+                    <input
+                      className="checkout-inline-input"
+                      id="checkout-extra-usd"
+                      min="0"
+                      onChange={(e) => setExtraChargeInput(e.currentTarget.value)}
+                      placeholder="0.00"
+                      step="0.01"
+                      type="number"
+                      value={extraChargeInput}
+                    />
+                  </div>
+                </div>
+                <div className="checkout-breakdown">
+                  <span>Subtotal: {formatMoney(subtotalUsd, "USD")}</span>
+                  {applyIva && <span>IVA (16%): {formatMoney(ivaUsd, "USD")}</span>}
+                  {applyIgtf && <span>IGTF (3%): {formatMoney(igtfUsd, "USD")}</span>}
+                  {extraChargeUsd > 0 && <span>Cargo extra: {formatMoney(extraChargeUsd, "USD")}</span>}
+                </div>
+                <div className="checkout-grand-total">
+                  <span>Total a pagar</span>
+                  <strong>
+                    {formatMoney(finalTotalUsd, "USD")} · {formatMoney(finalTotalBs, "VES")}
+                  </strong>
+                </div>
+                <div>
+                  <span>Condición de venta</span>
+                  <div style={{ display: "flex", gap: "8px" }}>
+                    <button
+                      className={paymentCondition === "CASH" ? "button-primary" : "button-secondary"}
+                      onClick={() => {
+                        setPaymentCondition("CASH");
+                        if (!payments.length && effectiveRate > 0) {
+                          setPayments([
+                            createPaymentDraft(finalTotalBs.toFixed(2), finalTotalUsd.toFixed(2)),
+                          ]);
+                        }
+                      }}
+                      style={{ padding: "6px 12px", fontSize: "13px" }}
+                      type="button"
+                    >
+                      Contado
+                    </button>
+                    <button
+                      className={paymentCondition === "CREDIT" ? "button-primary" : "button-secondary"}
+                      onClick={() => {
+                        setPaymentCondition("CREDIT");
+                        setPayments([]);
+                      }}
+                      style={{ padding: "6px 12px", fontSize: "13px" }}
+                      type="button"
+                    >
+                      Crédito
+                    </button>
+                  </div>
+                </div>
+                {paymentCondition === "CREDIT" && (
+                  <div className="checkout-credit-dates">
+                    <div>
+                      <label htmlFor="sale-due-days">Días de crédito</label>
+                      <input
+                        className="checkout-inline-input"
+                        id="sale-due-days"
+                        max="3650"
+                        min="0"
+                        onChange={(event) => updateDueDays(event.currentTarget.value)}
+                        placeholder="Ej. 15"
+                        step="1"
+                        type="number"
+                        value={dueDays}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="sale-due-date">Vencimiento</label>
+                      <input
+                        id="sale-due-date"
+                        onChange={(event) => {
+                          setDueDate(event.currentTarget.value);
+                          setDueDays("");
+                        }}
+                        type="date"
+                        value={dueDate}
+                      />
+                    </div>
+                  </div>
+                )}
+                <div className="checkout-notes-row">
+                  <label htmlFor="sale-notes">Observaciones (opcional)</label>
+                  <input
+                    id="sale-notes"
+                    maxLength={255}
+                    onChange={(event) => setSaleNotes(event.currentTarget.value)}
+                    placeholder="Ej.: Delivery o referencia de entrega"
+                    type="text"
+                    value={saleNotes}
+                  />
+                </div>
               </div>
             </div>
-            <div className="sales-total-row grand-total">
-              <span>Total</span>
-              <strong>
-                {currency === "VES" && !rate
-                  ? "—"
-                  : formatMoney(currency === "VES" ? cartTotal.totalBs : cartTotal.totalUsd, currency)}
-              </strong>
+            <div className="sales-checkout-card">
+              <section className="sales-payment-section" aria-labelledby="sales-payment-title">
+                <div className="sales-payment-heading">
+                  <h3 id="sales-payment-title">
+                    {paymentCondition === "CREDIT" ? "Abono inicial (opcional)" : "Medios de pago"}
+                  </h3>
+                  <button
+                    className="sales-add-payment"
+                    disabled={payments.length >= 20}
+                    onClick={() => {
+                      const payment = createPaymentDraft();
+                      setPayments((current) => [...current, payment]);
+                    }}
+                    type="button"
+                  >
+                    Agregar pago
+                  </button>
+                </div>
+                {payments.map((payment, index) => (
+                  <div className="sales-payment-row is-bank-linked" key={payment.id}>
+                    <SearchableSelect
+                      ariaLabel={`Medio de pago ${index + 1}`}
+                      onChange={(choiceKey) => updatePaymentChoice(payment.id, choiceKey)}
+                      options={paymentChoices.map((c) => ({ value: c.key, label: c.label }))}
+                      searchPlaceholder="Buscar método o cuenta..."
+                      value={payment.choiceKey}
+                    />
+                    <span className="sales-payment-currency">
+                      {payment.currency === "USD" ? "USD" : "Bs"}
+                    </span>
+                    <label>
+                      <span className="sr-only">Monto del pago {index + 1}</span>
+                      <input
+                        aria-label={`Monto del pago ${index + 1}`}
+                        max="1000000000"
+                        min="0.01"
+                        onChange={(event) =>
+                          updatePaymentAmount(payment.id, event.currentTarget.value)
+                        }
+                        placeholder="0.00"
+                        step="0.01"
+                        type="number"
+                        value={payment.amount}
+                      />
+                    </label>
+                    <button
+                      aria-label={`Quitar pago ${index + 1}`}
+                      className="sales-remove-item"
+                      onClick={() =>
+                        setPayments((current) =>
+                          current.filter((entry) => entry.id !== payment.id),
+                        )
+                      }
+                      type="button"
+                    >
+                      <Trash2 aria-hidden="true" size={14} />
+                    </button>
+                  </div>
+                ))}
+                {changeBs > 0 && (
+                  <div className="sales-change-box">
+                    <div className="sales-change-amounts">
+                      <span>Vuelto a entregar</span>
+                      <strong>
+                        {formatMoney(changeUsd, "USD")} · {formatMoney(changeBs, "VES")}
+                      </strong>
+                    </div>
+                    <div className="sales-change-method">
+                      <span>Cuenta de vuelto</span>
+                      <SearchableSelect
+                        ariaLabel="Cuenta bancaria para entregar vuelto"
+                        onChange={setChangeAccountKey}
+                        options={changeAccountOptions}
+                        searchPlaceholder="Buscar cuenta..."
+                        value={changeAccountKey}
+                      />
+                    </div>
+                  </div>
+                )}
+                <div className="sales-payment-total">
+                  <span>{paymentCondition === "CREDIT" ? "Abono inicial" : "Pagado (equivalente)"}</span>
+                  <strong>
+                    {formatMoney(effectiveRate > 0 ? paymentTotalBs / effectiveRate : 0, "USD")} ({formatMoney(paymentTotalBs, "VES")})
+                  </strong>
+                  <span>Total de la venta</span>
+                  <strong>
+                    {formatMoney(finalTotalUsd, "USD")} ({formatMoney(finalTotalBs, "VES")})
+                  </strong>
+                  {paymentCondition === "CREDIT" && (
+                    <>
+                      <span>Saldo pendiente</span>
+                      <strong>{formatMoney(Math.max(0, paymentDifference), "VES")}</strong>
+                    </>
+                  )}
+                </div>
+                {paymentValidationMessage && (
+                  <p className="sales-payment-error" role="alert">
+                    {paymentValidationMessage}
+                  </p>
+                )}
+              </section>
+              {saleError && <p className="dialog-error" role="alert">{saleError}</p>}
+              <div className="dialog-actions">
+                <button
+                  className="button-secondary"
+                  disabled={savingSale}
+                  onClick={() => setCheckoutOpen(false)}
+                  type="button"
+                >
+                  Volver al pedido
+                </button>
+                <button
+                  className="button-primary"
+                  disabled={savingSale || !rate || !validPayments}
+                  onClick={completeSale}
+                  type="button"
+                >
+                  {savingSale ? "Registrando..." : "Confirmar venta"}
+                </button>
+              </div>
             </div>
-            <button
-              className="sales-checkout-button"
-              disabled={!validCart || !rate || loadingRate || savingSale}
-              onClick={() => {
-                setSaleError(null);
-                setPayments([createPaymentDraft(cartTotal.totalBs.toFixed(2))]);
-                setCheckoutOpen(true);
-              }}
-              type="button"
-            >
-              <span>Ir al pago</span>
-              <strong>
-                {currency === "VES" && !rate
-                  ? "—"
-                  : formatMoney(currency === "VES" ? cartTotal.totalBs : cartTotal.totalUsd, currency)}
-              </strong>
-            </button>
-            <button
-              className="sales-quote-button"
-              disabled={!validCart || !rate}
-              onClick={requestQuote}
-              title="Imprime o guarda la cotización como PDF"
-              type="button"
-            >
-              Descargar cotización
-            </button>
           </div>
-        </aside>
-      </div>
+        </div>
+      )}
 
-      {checkoutOpen && (
-        <div className="dialog-backdrop" onClick={() => setCheckoutOpen(false)}>
+      {customerModalOpen && (
+        <div className="dialog-backdrop" onClick={() => !savingCustomer && setCustomerModalOpen(false)}>
           <section
-            aria-labelledby="sales-checkout-title"
+            aria-labelledby="sales-customer-modal-title"
             aria-modal="true"
-            className="dialog sales-checkout-dialog"
+            className="dialog"
             onClick={(event) => event.stopPropagation()}
             role="dialog"
           >
             <div className="dialog-header">
               <div>
-                <h2 id="sales-checkout-title">Confirmar pedido</h2>
-                <p>Verifica los datos antes de registrar la venta.</p>
+                <h2 id="sales-customer-modal-title">Registrar cliente</h2>
+                <p>Crea un cliente nuevo y selecciónalo automáticamente en el pedido.</p>
               </div>
               <button
                 aria-label="Cerrar"
                 className="icon-button"
-                onClick={() => setCheckoutOpen(false)}
+                disabled={savingCustomer}
+                onClick={() => setCustomerModalOpen(false)}
                 type="button"
               >
                 <X size={18} />
               </button>
             </div>
-            <div className="dialog-body sales-checkout-summary">
-              <div>
-                <span>Cliente</span>
-                <strong>{customers.find((customer) => customer.id === customerId)?.name ?? "Sin cliente"}</strong>
-              </div>
-              <div>
-                <span>Productos</span>
-                <strong>{cartTotal.lines.length}</strong>
-              </div>
-              <div>
-                <span>Tasa BCV · {rate ? formatDate(rate.date) : "—"}</span>
-                <strong>{rate ? `Bs ${formatNumber(Number(rate.rate), 4)} / $` : "No disponible"}</strong>
-              </div>
-              <div className="checkout-grand-total">
-                <span>Total</span>
-                <strong>{formatMoney(currency === "VES" ? cartTotal.totalBs : cartTotal.totalUsd, currency)}</strong>
-              </div>
-              <div>
-                <span>Condición de venta</span>
-                <div style={{ display: "flex", gap: "8px" }}>
-                  <button
-                    className={paymentCondition === "CASH" ? "button-primary" : "button-secondary"}
-                    onClick={() => {
-                      setPaymentCondition("CASH");
-                      if (!payments.length && rate) {
-                        setPayments([createPaymentDraft(cartTotal.totalBs.toFixed(2))]);
-                      }
-                    }}
-                    style={{ padding: "6px 12px", fontSize: "13px" }}
-                    type="button"
-                  >
-                    Contado
-                  </button>
-                  <button
-                    className={paymentCondition === "CREDIT" ? "button-primary" : "button-secondary"}
-                    onClick={() => {
-                      setPaymentCondition("CREDIT");
-                      setPayments([]);
-                    }}
-                    style={{ padding: "6px 12px", fontSize: "13px" }}
-                    type="button"
-                  >
-                    Crédito
-                  </button>
-                </div>
-              </div>
-              {paymentCondition === "CREDIT" && (
-                <div>
-                  <label htmlFor="sale-due-date">Vencimiento (opcional)</label>
-                  <input
-                    id="sale-due-date"
-                    onChange={(event) => setDueDate(event.currentTarget.value)}
-                    type="date"
-                    value={dueDate}
-                  />
-                </div>
-              )}
-            </div>
-            <section className="sales-payment-section" aria-labelledby="sales-payment-title">
-              <div className="sales-payment-heading">
-                <h3 id="sales-payment-title">
-                  {paymentCondition === "CREDIT" ? "Abono inicial (opcional)" : "Medios de pago"}
-                </h3>
-                <button
-                  className="sales-add-payment"
-                  disabled={payments.length >= 20}
-                  onClick={() => {
-                    const payment = createPaymentDraft();
-                    setPayments((current) => [...current, payment]);
-                  }}
-                  type="button"
-                >
-                  Agregar pago
-                </button>
-              </div>
-              {payments.map((payment, index) => (
-                <div className="sales-payment-row" key={payment.id}>
-                  <select
-                    aria-label={`Medio de pago ${index + 1}`}
-                    onChange={(event) => {
-                      const method = event.currentTarget.value;
-                      if (isPaymentMethod(method)) {
-                        updatePayment(payment.id, { method });
-                      }
-                    }}
-                    value={payment.method}
-                  >
-                    <option value="CASH">Efectivo</option>
-                    <option value="CARD">Tarjeta</option>
-                    <option value="TRANSFER">Transferencia</option>
-                  </select>
-                  {payment.method === "CASH" ? (
-                    <select
-                      aria-label={`Moneda del pago ${index + 1}`}
-                      onChange={(event) => {
-                        const paymentCurrency = event.currentTarget.value;
-                        if (isPaymentCurrency(paymentCurrency)) {
-                          updatePayment(payment.id, { currency: paymentCurrency });
-                        }
-                      }}
-                      value={payment.currency}
-                    >
-                      <option value="VES">Bs</option>
-                      <option value="USD">USD</option>
-                    </select>
-                  ) : (
-                    <span className="sales-payment-currency">Bs</span>
-                  )}
+            <form
+              className="dialog-body"
+              onSubmit={async (event) => {
+                event.preventDefault();
+                if (!customerForm.name.trim()) {
+                  setCustomerModalError("El nombre del cliente es obligatorio.");
+                  return;
+                }
+                setSavingCustomer(true);
+                setCustomerModalError(null);
+                try {
+                  const response = await fetch("/api/customers", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      name: customerForm.name.trim(),
+                      documentId: customerForm.documentId.trim() || null,
+                      phone: customerForm.phone.trim() || null,
+                      email: customerForm.email.trim() || null,
+                      address: customerForm.address.trim() || null,
+                    }),
+                  });
+                  const body = (await responseBody(response)) as Customer & { error?: string };
+                  if (!response.ok) {
+                    throw new Error(body?.error ?? "No se pudo registrar el cliente.");
+                  }
+                  setCustomers((prev) => [body, ...prev]);
+                  setCustomerId(body.id);
+                  setSelectedCustomer(body);
+                  setCustomerQuery(`${body.name}${body.documentId ? ` · ${body.documentId}` : ""}`);
+                  setCustomerForm({ name: "", documentId: "", phone: "", email: "", address: "" });
+                  setCustomerModalOpen(false);
+                } catch (err) {
+                  setCustomerModalError(err instanceof Error ? err.message : "No se pudo registrar el cliente.");
+                } finally {
+                  setSavingCustomer(false);
+                }
+              }}
+            >
+              <div className="form-grid">
+                <div className="form-field">
                   <label>
-                    <span className="sr-only">Monto del pago {index + 1}</span>
+                    Nombre *
                     <input
-                      aria-label={`Monto del pago ${index + 1}`}
-                      max="1000000000"
-                      min="0.01"
-                      onChange={(event) =>
-                        updatePayment(payment.id, { amount: event.currentTarget.value })
-                      }
-                      placeholder="0,00"
-                      step="0.01"
-                      type="number"
-                      value={payment.amount}
+                      required
+                      type="text"
+                      value={customerForm.name}
+                      onChange={(e) => setCustomerForm((f) => ({ ...f, name: e.target.value }))}
+                      placeholder="Ej. María Pérez"
                     />
                   </label>
-                  <button
-                    aria-label={`Quitar pago ${index + 1}`}
-                    className="sales-remove-item"
-                    onClick={() =>
-                      setPayments((current) =>
-                        current.filter((entry) => entry.id !== payment.id),
-                      )
-                    }
-                    type="button"
-                  >
-                    <Trash2 aria-hidden="true" size={14} />
-                  </button>
                 </div>
-              ))}
-              <div className="sales-payment-total">
-                <span>{paymentCondition === "CREDIT" ? "Abono inicial" : "Pagado (equivalente)"}</span>
-                <strong>{formatMoney(paymentTotalBs, "VES")}</strong>
-                <span>Total de la venta</span>
-                <strong>{formatMoney(cartTotal.totalBs, "VES")}</strong>
-                {paymentCondition === "CREDIT" && (
-                  <>
-                    <span>Saldo pendiente</span>
-                    <strong>{formatMoney(Math.max(0, paymentDifference), "VES")}</strong>
-                  </>
-                )}
+                <div className="form-field">
+                  <label>
+                    Cédula / RIF
+                    <input
+                      type="text"
+                      value={customerForm.documentId}
+                      onChange={(e) => setCustomerForm((f) => ({ ...f, documentId: e.target.value }))}
+                      placeholder="Ej. V-12345678"
+                    />
+                  </label>
+                </div>
+                <div className="form-field">
+                  <label>
+                    Teléfono
+                    <input
+                      type="text"
+                      value={customerForm.phone}
+                      onChange={(e) => setCustomerForm((f) => ({ ...f, phone: e.target.value }))}
+                      placeholder="Ej. 0414-1234567"
+                    />
+                  </label>
+                </div>
+                <div className="form-field">
+                  <label>
+                    Correo
+                    <input
+                      type="email"
+                      value={customerForm.email}
+                      onChange={(e) => setCustomerForm((f) => ({ ...f, email: e.target.value }))}
+                      placeholder="correo@ejemplo.com"
+                    />
+                  </label>
+                </div>
+                <div className="form-field full">
+                  <label>
+                    Dirección
+                    <input
+                      type="text"
+                      value={customerForm.address}
+                      onChange={(e) => setCustomerForm((f) => ({ ...f, address: e.target.value }))}
+                      placeholder="Dirección del cliente"
+                    />
+                  </label>
+                </div>
               </div>
-              {paymentValidationMessage && (
-                <p className="sales-payment-error" role="alert">
-                  {paymentValidationMessage}
+              {customerModalError && (
+                <p className="dialog-error" role="alert">
+                  {customerModalError}
                 </p>
               )}
-            </section>
-            {saleError && <p className="dialog-error" role="alert">{saleError}</p>}
-            <div className="dialog-actions">
-              <button
-                className="button-secondary"
-                disabled={savingSale}
-                onClick={() => setCheckoutOpen(false)}
-                type="button"
-              >
-                Volver al pedido
-              </button>
-              <button
-                className="button-primary"
-                disabled={savingSale || !rate || !validPayments}
-                onClick={completeSale}
-                type="button"
-              >
-                {savingSale ? "Registrando..." : "Confirmar venta"}
-              </button>
-            </div>
+              <div className="dialog-actions">
+                <button
+                  className="button-secondary"
+                  disabled={savingCustomer}
+                  onClick={() => setCustomerModalOpen(false)}
+                  type="button"
+                >
+                  Cancelar
+                </button>
+                <button className="button-primary" disabled={savingCustomer} type="submit">
+                  {savingCustomer ? "Guardando..." : "Guardar cliente"}
+                </button>
+              </div>
+            </form>
           </section>
         </div>
       )}
 
       {completedSale && (
-        <div className="dialog-backdrop sales-success-backdrop">
-          <section
-            aria-labelledby="sales-success-title"
-            aria-modal="true"
-            className="sales-success-dialog"
-            role="dialog"
-          >
-            <div className="sales-summary">
-              <h2>Resumen del pedido</h2>
-              <div className="sales-summary-meta">
-                <div>
-                  <span>Fecha del pedido</span>
-                  <strong>{formatDate(completedSale.createdAt, true)}</strong>
-                </div>
-                <div>
-                  <span>Número de pedido</span>
-                  <strong>{completedSale.number}</strong>
-                </div>
-              </div>
-              {completedSale.customer && (
-                <p className="sales-summary-customer">
-                  Cliente: {completedSale.customer.name}
-                  {completedSale.paymentCondition === "CREDIT" ? " · Venta a crédito" : " · Contado"}
-                </p>
-              )}
-              {completedSale.pendingAccount && (
-                <p className="sales-summary-customer">
-                  Cuenta pendiente #{completedSale.pendingAccount.number} · Saldo: ${completedSale.pendingAccount.balanceUsd} / Bs {completedSale.pendingAccount.balanceBs}
-                </p>
-              )}
-              {completedSale.payments.length > 0 && (
-                <div className="sales-summary-payments">
-                  <h3>{completedSale.paymentCondition === "CREDIT" ? "Abono inicial" : "Pagado con"}</h3>
-                  {completedSale.payments.map((payment, index) => (
-                    <div className="sales-summary-item" key={`${payment.method}-${payment.currency}-${index}`}>
-                      <span>
-                        {paymentMethodLabel(payment.method)}
-                        {payment.currency === "USD" ? " · USD" : " · bolívares"}
-                      </span>
-                      <strong>{formatMoney(payment.amount, payment.currency)}</strong>
-                    </div>
-                  ))}
-                </div>
-              )}
-              <div className="sales-summary-items">
-                {completedSale.items.map((item) => (
-                  <div className="sales-summary-item" key={`${item.productName}-${item.sku ?? ""}`}>
-                    <span>{item.quantity} {item.unit} · {item.productName}</span>
-                    <strong>
-                      {formatMoney(currency === "VES" ? item.subtotalBs : item.subtotalUsd, currency)}
-                    </strong>
-                  </div>
-                ))}
-              </div>
-              <div className="sales-summary-total">
-                <span>Subtotal</span>
-                <strong>
-                  {formatMoney(currency === "VES" ? completedSale.totalBs : completedSale.totalUsd, currency)}
-                </strong>
-              </div>
-              <div className="sales-summary-total total">
-                <span>Total</span>
-                <div>
-                  <strong>
-                    {formatMoney(currency === "VES" ? completedSale.totalBs : completedSale.totalUsd, currency)}
-                  </strong>
-                  <small>
-                    {formatMoney(currency === "VES" ? completedSale.totalUsd : completedSale.totalBs, currency === "VES" ? "USD" : "VES")}
-                  </small>
-                </div>
-              </div>
-            </div>
-            <div className="sales-success-panel">
-              <div className="sales-success-icon">
-                <Check aria-hidden="true" size={31} />
-              </div>
-              <p className="sales-success-eyebrow">Operación exitosa</p>
-              <h2 id="sales-success-title">¡Pedido completado!</h2>
-              <p className="sales-success-caption">Venta finalizada exitosamente.</p>
-              <div className="sales-ticket-total">
-                <div>
-                  <span>FECHA</span>
-                  <strong>{formatDate(completedSale.createdAt, true)}</strong>
-                </div>
-                <div>
-                  <span>PEDIDO #</span>
-                  <strong>{completedSale.number}</strong>
-                </div>
-                <div className="ticket-total">
-                  <span>TOTAL</span>
-                  <strong>{formatMoney(currency === "VES" ? completedSale.totalBs : completedSale.totalUsd, currency)}</strong>
-                  <small>{formatMoney(currency === "VES" ? completedSale.totalUsd : completedSale.totalBs, currency === "VES" ? "USD" : "VES")}</small>
-                </div>
-              </div>
-              <div className="sales-print-actions">
-                <button onClick={() => printSale(completedSale, "letter")} type="button">
-                  Imprimir pedido (Carta)
-                </button>
-                <button onClick={() => printSale(completedSale, "80mm")} type="button">
-                  Imprimir pedido (80mm)
-                </button>
-                <button onClick={() => printSale(completedSale, "58mm")} type="button">
-                  Imprimir pedido (58mm)
-                </button>
-              </div>
-              <button className="sales-new-order" onClick={startNewOrder} type="button">
-                Nuevo pedido
-              </button>
-            </div>
-            <button
-              aria-label="Cerrar resumen"
-              className="sales-success-close"
-              onClick={startNewOrder}
-              type="button"
-            >
-              <X size={17} />
-            </button>
-          </section>
-        </div>
+        <DeliveryNoteModal
+          company={completedCompany}
+          onClose={startNewOrder}
+          sale={completedSale}
+        />
       )}
 
       <PrintDocument request={printRequest} />

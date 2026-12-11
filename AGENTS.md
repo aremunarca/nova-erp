@@ -15,3 +15,8 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
 
 <!-- END:nextjs-agent-upgrade -->
+
+## Reglas Master del Proyecto
+
+- **Selectores con buscador obligatorio**: Todo `<select>` o selector de opciones en formularios y filtros del sistema (productos, ingredientes, clientes, cuentas bancarias, métodos de pago, categorías, ubicaciones, roles, compañías, etc.) debe usar el componente reutilizable `SearchableSelect` (`src/components/searchable-select.tsx`) con buscador integrado para filtrar opciones al escribir, evitando `<select>` nativos sin búsqueda.
+- **Selectores de tasa de cambio (BCV/USD y BCV/EURO)**: Todo campo o input de `Tasa de cambio (Bs./$)` en el sistema debe ser un `SearchableSelect` que permita elegir entre la tasa oficial `BCV/USD` y `BCV/EURO` (obtenidas de `/api/exchange-rate`).

@@ -1,8 +1,9 @@
 import { Prisma } from "@/generated/prisma/client";
 import { databaseNotConfigured } from "@/lib/api-error";
+import { guardSession } from "@/lib/http";
 import { calculateFinancialSummary } from "@/lib/financial-summary";
 import { fetchBcvRate } from "@/lib/bcv-rate";
-import { prisma } from "@/lib/prisma";
+import { getRequestTenantPrisma } from "@/lib/prisma-tenant";
 import { z } from "zod";
 
 const querySchema = z.object({
@@ -14,6 +15,8 @@ export async function GET(request: Request) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   const parsed = querySchema.safeParse(
     Object.fromEntries(new URL(request.url).searchParams.entries()),
@@ -36,7 +39,8 @@ export async function GET(request: Request) {
   }
 
   try {
-    const [sales, productCosts, commissions, bankAccounts, products, pendingAccounts] =
+    const { prisma } = await getRequestTenantPrisma(request);
+    const [sales, productCosts, commissions, expenses, bankAccounts, products, pendingAccounts] =
       await Promise.all([
         prisma.sale.findMany({
           where: { createdAt: { gte: queryFrom, lt: to } },
@@ -62,6 +66,10 @@ export async function GET(request: Request) {
             exchangeRate: true,
             bankAccount: { select: { currency: true } },
           },
+        }),
+        prisma.expense.findMany({
+          where: { expenseDate: { gte: queryFrom, lt: to } },
+          select: { expenseDate: true, amountUsd: true },
         }),
         prisma.bankAccount.findMany({
           where: { active: true },
@@ -95,6 +103,10 @@ export async function GET(request: Request) {
         currency: movement.bankAccount.currency,
         commission: movement.commission.toString(),
         exchangeRate: movement.exchangeRate?.toString() ?? null,
+      })),
+      expenses: expenses.map((expense) => ({
+        expenseDate: expense.expenseDate,
+        amountUsd: expense.amountUsd.toString(),
       })),
       bankAccounts: bankAccounts.map((account) => ({
         currency: account.currency,

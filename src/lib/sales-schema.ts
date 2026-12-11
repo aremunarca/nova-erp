@@ -25,6 +25,15 @@ const paymentSchema = z.object({
       (value) => Math.abs(value * 100 - Math.round(value * 100)) < 0.000001,
       "Los pagos admiten hasta 2 decimales.",
     ),
+  bankAccountId: z.string().trim().min(1).max(30).nullable().optional(),
+  bankPaymentMethodId: z.string().trim().min(1).max(30).nullable().optional(),
+  paymentMethodName: z.string().trim().max(80).nullable().optional(),
+});
+
+const changeSchema = z.object({
+  bankAccountId: z.string().trim().min(1).max(30).nullable().optional(),
+  paymentMethodName: z.string().trim().max(80).nullable().optional(),
+  currency: z.enum(["VES", "USD"]),
 });
 
 export const saleCreateSchema = z
@@ -37,6 +46,12 @@ export const saleCreateSchema = z
       .regex(/^\d{4}-\d{2}-\d{2}$/, "La fecha de vencimiento debe tener formato AAAA-MM-DD.")
       .nullable()
       .optional(),
+    customExchangeRate: z.coerce.number().finite().positive().max(1_000_000_000).nullable().optional(),
+    applyIva: z.boolean().optional().default(false),
+    applyIgtf: z.boolean().optional().default(false),
+    extraChargeUsd: z.coerce.number().finite().min(0).max(1_000_000_000).optional().default(0),
+    notes: z.string().trim().max(255).nullable().optional(),
+    change: changeSchema.nullable().optional(),
     items: z.array(saleItemSchema).min(1, "Agrega al menos un producto al pedido.").max(100),
     payments: z.array(paymentSchema).max(20).default([]),
   })
@@ -70,7 +85,7 @@ export const saleCreateSchema = z
     }
 
     for (const [index, payment] of payments.entries()) {
-      if (payment.method !== "CASH" && payment.currency !== "VES") {
+      if (!payment.bankAccountId && payment.method !== "CASH" && payment.currency !== "VES") {
         context.addIssue({
           code: "custom",
           message: "Tarjeta y transferencia solo se registran en bolívares.",

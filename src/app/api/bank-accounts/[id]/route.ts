@@ -1,11 +1,14 @@
 import { databaseNotConfigured } from "@/lib/api-error";
+import { guardSession } from "@/lib/http";
 import { bankAccountUpdateSchema } from "@/lib/bank-accounts-schema";
-import { prisma } from "@/lib/prisma";
+import { getRequestTenantPrisma } from "@/lib/prisma-tenant";
 
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   const { id } = await context.params;
   let body: unknown;
@@ -24,6 +27,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   }
 
   try {
+    const { prisma } = await getRequestTenantPrisma(request);
     const existing = await prisma.bankAccount.findUnique({ where: { id }, select: { id: true } });
     if (!existing) {
       return Response.json({ error: "La cuenta bancaria no existe." }, { status: 404 });
@@ -42,13 +46,16 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   }
 }
 
-export async function DELETE(_request: Request, context: { params: Promise<{ id: string }> }) {
+export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
   if (!process.env.DATABASE_URL) {
     return databaseNotConfigured();
   }
+  const denied = await guardSession(request);
+  if (denied) return denied;
 
   const { id } = await context.params;
   try {
+    const { prisma } = await getRequestTenantPrisma(request);
     const existing = await prisma.bankAccount.findUnique({
       where: { id },
       select: { id: true, _count: { select: { pendingAccountPayments: true } } },
