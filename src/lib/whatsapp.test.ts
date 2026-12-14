@@ -35,4 +35,26 @@ describe("whatsapp helpers", () => {
     expect(msg).toContain("2026-05-12");
     expect(msg).toContain("Favor confirmar fecha de pago.");
   });
+
+  it("includes company name and cordial greeting for receivable and payable", () => {
+    const rec = buildPendingAccountWhatsappMessage({
+      customerName: "María Pérez",
+      accountNumber: 10,
+      balanceUsd: "120.00",
+      companyName: "Nova Work C.A.",
+      accountType: "RECEIVABLE",
+    });
+    expect(rec).toContain("Nova Work C.A.");
+    expect(rec).toContain("Estimado/a María Pérez");
+
+    const pay = buildPendingAccountWhatsappMessage({
+      customerName: "Distribuidora Sur",
+      accountNumber: 15,
+      balanceUsd: "300.00",
+      companyName: "Nova Work C.A.",
+      accountType: "PAYABLE",
+    });
+    expect(pay).toContain("Nova Work C.A.");
+    expect(pay).toContain("cuenta por pagar #15");
+  });
 });

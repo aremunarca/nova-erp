@@ -5,6 +5,7 @@ export const SIDEBAR_MODULES = [
   { id: "clientes", label: "Clientes", href: "/clientes" },
   { id: "cuentas-bancarias", label: "Cuentas bancarias", href: "/cuentas-bancarias" },
   { id: "cuentas-pendientes", label: "Cuentas pendientes", href: "/cuentas-pendientes" },
+  { id: "notificaciones", label: "Notificaciones", href: "/notificaciones" },
   { id: "inventario", label: "Inventario", href: "/inventario" },
   { id: "estadisticas", label: "Estadísticas", href: "/estadisticas" },
 ] as const;

@@ -2,6 +2,7 @@
 
 import {
   BarChart3,
+  Bell,
   ChevronDown,
   ChevronRight,
   CircleDollarSign,
@@ -22,6 +23,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { refreshSession, setAccessToken, type SessionUser } from "@/lib/api";
+import { PushLoginNotifier } from "@/components/push-login-notifier";
 
 const AUTH_PAGES = new Set(["/login", "/registro", "/recuperar", "/restablecer"]);
 
@@ -77,6 +79,7 @@ const modules = [
     ],
   },
   { id: "estadisticas", label: "Estadísticas", icon: BarChart3, href: "/estadisticas", ready: true },
+  { id: "notificaciones", label: "Notificaciones", icon: Bell, href: "/notificaciones", ready: true },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -389,7 +392,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             {modules
               .filter(
                 (m) =>
-                  m.id === "inicio" || !user?.allowedModules || user.allowedModules.includes(m.id),
+                  m.id === "inicio" ||
+                  !user?.allowedModules ||
+                  user.allowedModules.includes(m.id) ||
+                  (m.id === "notificaciones" && user.allowedModules.includes("cuentas-pendientes")),
               )
               .map(({ id, label, icon: Icon, href, ready, subItems }) => {
                 if (subItems) {
@@ -458,7 +464,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       )}
 
-      <main className="app-main">{children}</main>
+      <main className="app-main">
+        {user && <PushLoginNotifier userId={user.id} />}
+        {children}
+      </main>
 
       {accountModal === "profile" && (
         <div className="dialog-backdrop" onClick={() => setAccountModal(null)}>

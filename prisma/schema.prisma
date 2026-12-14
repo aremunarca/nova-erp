@@ -114,6 +114,7 @@ model Company {
   bankAccounts       BankAccount[]
   bankMovements      BankMovement[]
   expenses           Expense[]
+  pushSubscriptions  PushSubscription[]
 
   @@index([active])
   @@map("companies")
@@ -134,6 +135,7 @@ model User {
   companies           CompanyUser[]
   passwordResetTokens PasswordResetToken[]
   refreshTokens       RefreshToken[]
+  pushSubscriptions   PushSubscription[]
 
   @@index([isActive])
   @@map("users")
@@ -583,4 +585,22 @@ model Expense {
   @@index([companyId, type, expenseDate])
   @@index([companyId, expenseDate])
   @@map("expenses")
+}
+
+model PushSubscription {
+  id        String   @id @default(cuid()) @db.VarChar(30)
+  companyId String   @map("company_id") @db.VarChar(30)
+  userId    String   @map("user_id") @db.VarChar(30)
+  endpoint  String   @unique @db.VarChar(500)
+  p256dh    String   @db.VarChar(255)
+  auth      String   @db.VarChar(255)
+  userAgent String?  @map("user_agent") @db.VarChar(255)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, userId])
+  @@map("push_subscriptions")
 }
