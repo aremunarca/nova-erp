@@ -41,8 +41,8 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // Endpoints de autenticación públicos del sistema
-  if (pathname.startsWith("/api/auth/")) {
+  // Endpoints de autenticación públicos del sistema y cron jobs (validan su propio secreto)
+  if (pathname.startsWith("/api/auth/") || pathname.startsWith("/api/cron/")) {
     return NextResponse.next();
   }
 
