@@ -23,6 +23,17 @@ function round2(n) {
   return Math.round(n * 100) / 100;
 }
 
+function hasText(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function codeCandidates(code) {
+  if (!hasText(code)) return [];
+  const trimmed = code.trim();
+  const unpadded = trimmed.replace(/^0+(?=\d)/, "");
+  return unpadded !== trimmed ? [trimmed, unpadded] : [trimmed];
+}
+
 async function createConnection() {
   const raw = process.env.DATABASE_URL;
   if (!raw) {
@@ -56,6 +67,7 @@ async function main() {
   );
   const dryRun = hasFlag("--dry-run");
   const onlyPending = hasFlag("--only-pending");
+  const onlyCustomers = hasFlag("--only-customers");
   const outPath = getArg("--out");
   const companyIdArg = getArg("--company-id") ?? process.env.COMPANY_ID;
   const rateArg = Number(getArg("--rate") ?? process.env.BCV_RATE ?? "1");
@@ -109,28 +121,62 @@ async function main() {
 
     try {
       const sellerIdByKey = new Map();
+      let createdSellers = 0;
+      let updatedSellers = 0;
+
       for (const s of parsed.sellers) {
-        const existingRows = s.code
-          ? await conn.query(
-              "SELECT id FROM sellers WHERE company_id = ? AND code = ? LIMIT 1",
-              [company.id, s.code],
-            )
-          : s.phone
-            ? await conn.query(
-                "SELECT id FROM sellers WHERE company_id = ? AND phone = ? LIMIT 1",
-                [company.id, s.phone],
-              )
-            : await conn.query(
-                "SELECT id FROM sellers WHERE company_id = ? AND name = ? LIMIT 1",
-                [company.id, s.name],
-              );
+        let existingRows = [];
+        const sellerCodes = codeCandidates(s.code);
+        if (sellerCodes.length > 0) {
+          existingRows =
+            sellerCodes.length > 1
+              ? await conn.query(
+                  "SELECT id, code, name, phone FROM sellers WHERE company_id = ? AND code IN (?, ?) LIMIT 1",
+                  [company.id, sellerCodes[0], sellerCodes[1]],
+                )
+              : await conn.query(
+                  "SELECT id, code, name, phone FROM sellers WHERE company_id = ? AND code = ? LIMIT 1",
+                  [company.id, sellerCodes[0]],
+                );
+        }
+        if (existingRows.length === 0 && s.phone) {
+          existingRows = await conn.query(
+            "SELECT id, code, name, phone FROM sellers WHERE company_id = ? AND phone = ? LIMIT 1",
+            [company.id, s.phone],
+          );
+        }
+        if (existingRows.length === 0 && s.name) {
+          existingRows = await conn.query(
+            "SELECT id, code, name, phone FROM sellers WHERE company_id = ? AND LOWER(TRIM(name)) = LOWER(?) LIMIT 1",
+            [company.id, s.name],
+          );
+        }
 
         if (existingRows.length > 0) {
-          const sellerId = existingRows[0].id;
-          await conn.query(
-            "UPDATE sellers SET name = ?, phone = ?, updated_at = NOW(3) WHERE id = ?",
-            [s.name, s.phone, sellerId],
-          );
+          const existing = existingRows[0];
+          const sellerId = existing.id;
+          let nextCode = hasText(existing.code) ? existing.code : s.code;
+          if (!hasText(existing.code) && s.code) {
+            const dupCode = await conn.query(
+              "SELECT id FROM sellers WHERE company_id = ? AND code = ? AND id <> ? LIMIT 1",
+              [company.id, s.code, sellerId],
+            );
+            if (dupCode.length > 0) nextCode = existing.code;
+          }
+          const nextName = hasText(existing.name) ? existing.name : s.name;
+          const nextPhone = hasText(existing.phone) ? existing.phone : s.phone;
+
+          if (
+            nextCode !== existing.code ||
+            nextName !== existing.name ||
+            nextPhone !== existing.phone
+          ) {
+            await conn.query(
+              "UPDATE sellers SET code = ?, name = ?, phone = ?, updated_at = NOW(3) WHERE id = ?",
+              [nextCode, nextName, nextPhone, sellerId],
+            );
+            updatedSellers += 1;
+          }
           sellerIdByKey.set(s.key, sellerId);
         } else {
           const sellerId = newId("sel");
@@ -139,35 +185,115 @@ async function main() {
             [sellerId, company.id, s.code, s.name, s.phone],
           );
           sellerIdByKey.set(s.key, sellerId);
+          createdSellers += 1;
         }
       }
 
       const customerIdByKey = new Map();
+      let createdCustomers = 0;
+      let updatedCustomers = 0;
+      let unchangedCustomers = 0;
+
       for (const c of parsed.customers) {
-        const existingRows = c.code
-          ? await conn.query(
-              "SELECT id FROM customers WHERE company_id = ? AND code = ? LIMIT 1",
-              [company.id, c.code],
-            )
-          : await conn.query(
-              "SELECT id FROM customers WHERE company_id = ? AND name = ? LIMIT 1",
-              [company.id, c.name],
-            );
+        let existingRows = [];
+        const custCodes = codeCandidates(c.code);
+        if (custCodes.length > 0) {
+          existingRows =
+            custCodes.length > 1
+              ? await conn.query(
+                  "SELECT id, code, name, document_id, phone FROM customers WHERE company_id = ? AND code IN (?, ?) LIMIT 1",
+                  [company.id, custCodes[0], custCodes[1]],
+                )
+              : await conn.query(
+                  "SELECT id, code, name, document_id, phone FROM customers WHERE company_id = ? AND code = ? LIMIT 1",
+                  [company.id, custCodes[0]],
+                );
+        }
+        if (existingRows.length === 0 && c.documentId) {
+          existingRows = await conn.query(
+            "SELECT id, code, name, document_id, phone FROM customers WHERE company_id = ? AND document_id = ? LIMIT 1",
+            [company.id, c.documentId],
+          );
+        }
+        if (existingRows.length === 0 && c.name) {
+          existingRows = await conn.query(
+            "SELECT id, code, name, document_id, phone FROM customers WHERE company_id = ? AND LOWER(TRIM(name)) = LOWER(?) LIMIT 1",
+            [company.id, c.name],
+          );
+        }
 
         if (existingRows.length > 0) {
-          const customerId = existingRows[0].id;
-          await conn.query(
-            "UPDATE customers SET name = ?, updated_at = NOW(3) WHERE id = ?",
-            [c.name, customerId],
-          );
+          const existing = existingRows[0];
+          const customerId = existing.id;
+
+          let nextCode = hasText(existing.code) ? existing.code : c.code;
+          if (!hasText(existing.code) && c.code) {
+            const dupCode = await conn.query(
+              "SELECT id FROM customers WHERE company_id = ? AND code = ? AND id <> ? LIMIT 1",
+              [company.id, c.code, customerId],
+            );
+            if (dupCode.length > 0) {
+              console.warn(
+                `[Aviso] Código "${c.code}" ya pertenece a otro cliente; se omite para "${c.name}".`,
+              );
+              nextCode = existing.code;
+            }
+          }
+
+          let nextDocumentId = hasText(existing.document_id) ? existing.document_id : c.documentId;
+          if (!hasText(existing.document_id) && c.documentId) {
+            const dupDoc = await conn.query(
+              "SELECT id FROM customers WHERE company_id = ? AND document_id = ? AND id <> ? LIMIT 1",
+              [company.id, c.documentId, customerId],
+            );
+            if (dupDoc.length > 0) {
+              console.warn(
+                `[Aviso] Documento "${c.documentId}" ya pertenece a otro cliente; se omite para "${c.name}".`,
+              );
+              nextDocumentId = existing.document_id;
+            }
+          }
+
+          const nextName = hasText(existing.name) ? existing.name : c.name;
+          const nextPhone = hasText(existing.phone) ? existing.phone : c.phone;
+
+          if (
+            nextCode !== existing.code ||
+            nextName !== existing.name ||
+            nextDocumentId !== existing.document_id ||
+            nextPhone !== existing.phone
+          ) {
+            await conn.query(
+              "UPDATE customers SET code = ?, name = ?, document_id = ?, phone = ?, updated_at = NOW(3) WHERE id = ?",
+              [nextCode, nextName, nextDocumentId, nextPhone, customerId],
+            );
+            updatedCustomers += 1;
+          } else {
+            unchangedCustomers += 1;
+          }
           customerIdByKey.set(c.key, customerId);
         } else {
+          let insertDocumentId = c.documentId ?? null;
+          if (insertDocumentId) {
+            const dupDoc = await conn.query(
+              "SELECT id FROM customers WHERE company_id = ? AND document_id = ? LIMIT 1",
+              [company.id, insertDocumentId],
+            );
+            if (dupDoc.length > 0) {
+              console.warn(
+                `[Aviso] Documento "${insertDocumentId}" ya pertenece a otro cliente; se inserta "${c.name}" sin documento.`,
+              );
+              insertDocumentId = null;
+            }
+          }
+
           const customerId = newId("cus");
           await conn.query(
-            "INSERT INTO customers (id, company_id, code, name, active, created_at, updated_at) VALUES (?, ?, ?, ?, 1, NOW(3), NOW(3))",
-            [customerId, company.id, c.code, c.name],
+            "INSERT INTO customers (id, company_id, code, name, document_id, phone, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, NOW(3), NOW(3))",
+            [customerId, company.id, c.code, c.name, insertDocumentId, c.phone ?? null],
           );
           customerIdByKey.set(c.key, customerId);
+          createdCustomers += 1;
         }
       }
 
@@ -178,6 +304,9 @@ async function main() {
       let nextNumber = Number(maxRows[0]?.maxNum ?? 0) + 1;
 
       let createdAccounts = 0;
+      let updatedAccounts = 0;
+      let skippedExistingAccounts = 0;
+
       for (const row of parsed.receivables) {
         const customerId = customerIdByKey.get(row.customerKey) ?? null;
         const sellerId = sellerIdByKey.get(row.sellerKey) ?? null;
@@ -185,9 +314,63 @@ async function main() {
         const totalBs = round2(row.totalUsd * bcvRate);
         const paidBs = round2(row.paidUsd * bcvRate);
         const balanceBs = round2(row.balanceUsd * bcvRate);
+        const sellerLabel = `${row.sellerCode ? `${row.sellerCode} - ` : ""}${row.sellerName}${row.sellerPhone ? ` (${row.sellerPhone})` : ""}`;
         const observations = row.documentNumber
-          ? `Mes: ${row.month} | Doc: ${row.documentNumber} | Vendedor Tel: ${row.sellerPhone}`
-          : `Vendedor: ${row.sellerCode ? `${row.sellerCode} - ` : ""}${row.sellerName}`;
+          ? `Mes: ${row.month || "-"} | Doc: ${row.documentNumber} | Vendedor: ${sellerLabel}`
+          : `Vendedor: ${sellerLabel}`;
+
+        if (row.documentNumber) {
+          const existingAccRows = await conn.query(
+            `SELECT id, customer_id, seller_id, subject_name, due_date, observations
+             FROM pending_accounts
+             WHERE company_id = ? AND (observations LIKE ? OR observations LIKE ?)
+             LIMIT 1`,
+            [company.id, `%Doc: ${row.documentNumber} |%`, `%Doc: ${row.documentNumber}`],
+          );
+
+          if (existingAccRows.length > 0) {
+            const existingAcc = existingAccRows[0];
+            const nextCustomerId = existingAcc.customer_id ?? customerId;
+            const nextSellerId = existingAcc.seller_id ?? sellerId;
+            const nextSubjectName = hasText(existingAcc.subject_name)
+              ? existingAcc.subject_name
+              : row.customerName;
+            const nextDueDate = existingAcc.due_date ?? row.dueDate;
+            const nextObservations = hasText(existingAcc.observations)
+              ? existingAcc.observations
+              : observations;
+
+            if (
+              nextCustomerId !== existingAcc.customer_id ||
+              nextSellerId !== existingAcc.seller_id ||
+              nextSubjectName !== existingAcc.subject_name ||
+              nextDueDate !== existingAcc.due_date ||
+              nextObservations !== existingAcc.observations
+            ) {
+              await conn.query(
+                `UPDATE pending_accounts
+                 SET customer_id = ?, seller_id = ?, subject_name = ?, due_date = ?, observations = ?, updated_at = NOW(3)
+                 WHERE id = ?`,
+                [
+                  nextCustomerId,
+                  nextSellerId,
+                  nextSubjectName,
+                  nextDueDate,
+                  nextObservations,
+                  existingAcc.id,
+                ],
+              );
+              updatedAccounts += 1;
+            } else {
+              skippedExistingAccounts += 1;
+            }
+            continue;
+          }
+        }
+
+        if (onlyCustomers) {
+          continue;
+        }
 
         await conn.query(
           `INSERT INTO pending_accounts (
@@ -219,9 +402,14 @@ async function main() {
 
       await conn.commit();
       console.log("Importación completada:", {
-        sellersCount: sellerIdByKey.size,
-        customersCount: customerIdByKey.size,
+        createdSellers,
+        updatedSellers,
+        createdCustomers,
+        updatedCustomers,
+        unchangedCustomers,
         createdAccounts,
+        updatedAccounts,
+        skippedExistingAccounts,
       });
     } catch (err) {
       await conn.rollback();

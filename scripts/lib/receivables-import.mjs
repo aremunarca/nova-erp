@@ -33,10 +33,30 @@ export function parseCustomerCell(raw) {
   };
 }
 
+export function normalizeDocumentId(raw) {
+  if (raw == null) return null;
+  const cleaned = normalizeSpaces(String(raw));
+  if (!cleaned) return null;
+  if (/^(?:n\/?[da]|no\s*sale|s\/?n|-+|\.)$/i.test(cleaned)) {
+    return null;
+  }
+  return cleaned.toUpperCase().slice(0, 32);
+}
+
+export function normalizePhone(raw) {
+  if (raw == null) return null;
+  const cleaned = normalizeSpaces(String(raw));
+  if (!cleaned) return null;
+  if (/^(?:n\/?[da]|no\s*sale|s\/?n|-+|\.)$/i.test(cleaned)) {
+    return null;
+  }
+  return cleaned.slice(0, 40);
+}
+
 export function parseSellerCell(raw) {
   const cleaned = normalizeSpaces(raw);
-  const match = cleaned.match(/^(\d{3,10})\s*-\s*(.+)$/);
-  const code = match ? match[1].trim() : null;
+  const match = cleaned.match(/^(\d{1,10})\s*-\s*(.+)$/);
+  const code = match ? match[1].trim().padStart(5, "0") : null;
   let rest = match ? normalizeSpaces(match[2]) : cleaned;
 
   const phoneRegex = /(?:04\d{2}|02\d{2})[-\s]?\d{7}(?:\s*\/\s*(?:04\d{2}|02\d{2})[-\s]?\d{7})*/g;
@@ -68,27 +88,31 @@ export function parseMoney(raw) {
   return Math.round(num * 100) / 100;
 }
 
-export function parseFlexibleMoney(raw) {
+export function parseFlexibleMoney(raw, options = {}) {
+  const allowNegative = Boolean(options.allowNegative);
   const cleaned = raw.replace(/\$/g, "").replace(/\s+/g, "").trim();
   if (!cleaned) return 0;
 
-  const lastDot = cleaned.lastIndexOf(".");
-  const lastComma = cleaned.lastIndexOf(",");
+  const isNegative = cleaned.startsWith("-");
+  const unsigned = isNegative ? cleaned.slice(1) : cleaned;
+
+  const lastDot = unsigned.lastIndexOf(".");
+  const lastComma = unsigned.lastIndexOf(",");
   const lastSep = Math.max(lastDot, lastComma);
 
-  let normalized = cleaned;
+  let normalized = unsigned;
   if (lastSep !== -1) {
-    const decimals = cleaned.slice(lastSep + 1);
+    const decimals = unsigned.slice(lastSep + 1);
     if (decimals.length <= 2 && /^\d+$/.test(decimals)) {
-      const intPart = cleaned.slice(0, lastSep).replace(/[.,]/g, "");
+      const intPart = unsigned.slice(0, lastSep).replace(/[.,]/g, "");
       normalized = `${intPart || "0"}.${decimals}`;
     } else {
-      normalized = cleaned.replace(/[.,]/g, "");
+      normalized = unsigned.replace(/[.,]/g, "");
     }
   }
 
-  const num = Number(normalized);
-  if (!Number.isFinite(num) || num < 0) {
+  const num = Number(normalized) * (isNegative ? -1 : 1);
+  if (!Number.isFinite(num) || (!allowNegative && num < 0)) {
     throw new Error(`Monto inválido: "${raw}"`);
   }
   return Math.round(num * 100) / 100;
@@ -147,6 +171,8 @@ export function parseReceivablesTsv(content) {
         key: customer.key,
         code: customer.code,
         name: customer.name,
+        documentId: null,
+        phone: null,
         occurrences: 1,
       });
     }
@@ -253,6 +279,8 @@ export function parseReceivablesFormat2Tsv(content, options = {}) {
         key: customer.key,
         code: null,
         name: customer.name,
+        documentId: null,
+        phone: null,
         occurrences: 1,
       });
     }
@@ -334,6 +362,167 @@ export function parseReceivablesFormat2Tsv(content, options = {}) {
   };
 }
 
+export function parseReceivablesFormat3Tsv(content, options = {}) {
+  const onlyPending = Boolean(options.onlyPending);
+  const lines = content
+    .split(/\r?\n/)
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim().length > 0);
+
+  const customerMap = new Map();
+  const sellerMap = new Map();
+  const receivables = [];
+
+  let totalUsdSum = 0;
+  let paidUsdSum = 0;
+  let balanceUsdSum = 0;
+  let skippedCancelled = 0;
+  let skippedPaid = 0;
+  let headerSkipped = 0;
+
+  lines.forEach((line, index) => {
+    const cols = line.split("\t");
+    if (cols.length < 11) {
+      throw new Error(`Fila ${index + 1} no tiene 11 columnas separadas por tabulador.`);
+    }
+
+    const [
+      colMonth,
+      colDoc,
+      colDate,
+      colCustomer,
+      colSeller,
+      colDocumentId,
+      colPhone,
+      colStatus,
+      colTotal,
+      colPaid,
+      colBalance,
+    ] = cols;
+
+    if (
+      index === 0 &&
+      normalizeSpaces(colCustomer).toLowerCase() === "cliente" &&
+      normalizeSpaces(colDoc).toLowerCase() === "nota"
+    ) {
+      headerSkipped = 1;
+      return;
+    }
+
+    const statusText = normalizeSpaces(colStatus).toLowerCase();
+    const isCancelled = statusText === "anulado";
+
+    const customer = parseCustomerCell(colCustomer);
+    const customerDocumentId = normalizeDocumentId(colDocumentId);
+    const customerPhone = normalizePhone(colPhone);
+
+    const existingCustomer = customerMap.get(customer.key);
+    if (existingCustomer) {
+      existingCustomer.occurrences += 1;
+      if (!existingCustomer.documentId && customerDocumentId) {
+        existingCustomer.documentId = customerDocumentId;
+      }
+      if (!existingCustomer.phone && customerPhone) {
+        existingCustomer.phone = customerPhone;
+      }
+    } else {
+      customerMap.set(customer.key, {
+        key: customer.key,
+        code: customer.code,
+        name: customer.name,
+        documentId: customerDocumentId,
+        phone: customerPhone,
+        occurrences: 1,
+      });
+    }
+
+    const seller = parseSellerCell(colSeller);
+    const existingSeller = sellerMap.get(seller.key);
+    if (existingSeller) {
+      existingSeller.occurrences += 1;
+      if (!existingSeller.phone && seller.phone) {
+        existingSeller.phone = seller.phone;
+      }
+    } else {
+      sellerMap.set(seller.key, {
+        key: seller.key,
+        code: seller.code,
+        name: seller.name,
+        phone: seller.phone,
+        occurrences: 1,
+      });
+    }
+
+    if (isCancelled) {
+      skippedCancelled += 1;
+      return;
+    }
+
+    const totalUsd = parseFlexibleMoney(colTotal);
+    const paidUsd = parseFlexibleMoney(colPaid);
+    const rawBalanceUsd = parseFlexibleMoney(colBalance, { allowNegative: true });
+    const balanceUsd = rawBalanceUsd <= 0 ? 0 : rawBalanceUsd;
+
+    if (onlyPending && balanceUsd <= 0) {
+      skippedPaid += 1;
+      return;
+    }
+
+    const status = balanceUsd <= 0 ? "PAID" : paidUsd > 0 ? "PARTIAL" : "PENDING";
+    const dueDate = parseExcelDate(colDate);
+
+    totalUsdSum += totalUsd;
+    paidUsdSum += paidUsd;
+    balanceUsdSum += balanceUsd;
+
+    receivables.push({
+      rowNumber: index + 1,
+      month: normalizeSpaces(colMonth),
+      documentNumber: normalizeSpaces(colDoc),
+      customerKey: customer.key,
+      customerCode: customer.code,
+      customerName: customer.name,
+      customerDocumentId,
+      customerPhone,
+      sellerKey: seller.key,
+      sellerCode: seller.code,
+      sellerName: seller.name,
+      sellerPhone: seller.phone,
+      status,
+      dueDate,
+      totalUsd,
+      paidUsd,
+      balanceUsd,
+    });
+  });
+
+  const customers = [...customerMap.values()].sort((a, b) =>
+    (a.code ?? a.name).localeCompare(b.code ?? b.name),
+  );
+  const sellers = [...sellerMap.values()].sort((a, b) =>
+    (a.code ?? a.name).localeCompare(b.code ?? b.name),
+  );
+
+  const dataRows = lines.length - headerSkipped;
+  return {
+    customers,
+    sellers,
+    receivables,
+    stats: {
+      totalRows: dataRows,
+      importedRows: receivables.length,
+      skippedCancelled,
+      skippedPaid,
+      uniqueCustomers: customers.length,
+      duplicateCustomerRowsFiltered: dataRows - customers.length,
+      uniqueSellers: sellers.length,
+      totalUsd: Math.round(totalUsdSum * 100) / 100,
+      paidUsd: Math.round(paidUsdSum * 100) / 100,
+      balanceUsd: Math.round(balanceUsdSum * 100) / 100,
+    },
+  };
+}
+
 export function parseReceivablesAuto(content, options = {}) {
   const firstLine = content
     .split(/\r?\n/)
@@ -343,6 +532,9 @@ export function parseReceivablesAuto(content, options = {}) {
     throw new Error("El archivo está vacío.");
   }
   const colCount = firstLine.split("\t").length;
+  if (colCount >= 11) {
+    return { format: 3, ...parseReceivablesFormat3Tsv(content, options) };
+  }
   if (colCount >= 9) {
     return { format: 2, ...parseReceivablesFormat2Tsv(content, options) };
   }

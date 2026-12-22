@@ -1,4 +1,6 @@
 export {
+  normalizeDocumentId,
+  normalizePhone,
   parseCustomerCell,
   parseSellerCell,
   parseMoney,
@@ -6,6 +8,7 @@ export {
   parseExcelDate,
   parseReceivablesTsv,
   parseReceivablesFormat2Tsv,
+  parseReceivablesFormat3Tsv,
   parseReceivablesAuto,
 } from "../../scripts/lib/receivables-import.mjs";
 
@@ -13,6 +16,8 @@ export type ParsedCustomer = {
   key: string;
   code: string | null;
   name: string;
+  documentId: string | null;
+  phone: string | null;
   occurrences: number;
 };
 
@@ -26,13 +31,18 @@ export type ParsedSeller = {
 
 export type ParsedReceivableRow = {
   rowNumber: number;
+  month?: string;
+  documentNumber?: string;
   customerKey: string;
   customerCode: string | null;
   customerName: string;
+  customerDocumentId?: string | null;
+  customerPhone?: string | null;
   sellerKey: string;
   sellerCode: string | null;
   sellerName: string;
-  status: "PENDING" | "PARTIAL";
+  sellerPhone?: string | null;
+  status: "PENDING" | "PARTIAL" | "PAID";
   dueDate: string | null;
   totalUsd: number;
   paidUsd: number;

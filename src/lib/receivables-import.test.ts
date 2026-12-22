@@ -2,11 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  normalizeDocumentId,
+  normalizePhone,
   parseCustomerCell,
   parseExcelDate,
   parseFlexibleMoney,
   parseMoney,
+  parseReceivablesAuto,
   parseReceivablesFormat2Tsv,
+  parseReceivablesFormat3Tsv,
   parseReceivablesTsv,
   parseSellerCell,
 } from "@/lib/receivables-import";
@@ -100,5 +104,37 @@ describe("receivables-import", () => {
     expect(result.stats.uniqueSellers).toBe(1);
     expect(result.stats.skippedCancelled).toBe(1);
     expect(result.stats.balanceUsd).toBe(525.44);
+  });
+
+  it("normalizes documentId and phone, and parses format 3 TSV with Motoflash data", () => {
+    expect(normalizeDocumentId("j506306395")).toBe("J506306395");
+    expect(normalizeDocumentId("no sale ")).toBeNull();
+    expect(normalizeDocumentId("ND")).toBeNull();
+    expect(normalizePhone(" 04121904742")).toBe("04121904742");
+    expect(normalizePhone("n/d")).toBeNull();
+    expect(normalizePhone("")).toBeNull();
+
+    expect(parseSellerCell("6 - Julio Candiales    0412-5731804")).toEqual({
+      code: "00006",
+      name: "Julio Candiales",
+      phone: "0412-5731804",
+      key: "code:00006",
+    });
+
+    const tsvPath = path.resolve(process.cwd(), "scripts/data/cuentas-motoflash.tsv");
+    const content = fs.readFileSync(tsvPath, "utf8");
+    const result = parseReceivablesAuto(content);
+
+    expect(result.format).toBe(3);
+    expect(result.stats.totalRows).toBe(113);
+    expect(result.stats.uniqueCustomers).toBeGreaterThan(0);
+
+    const vh11 = result.customers.find((c) => c.code === "00017");
+    expect(vh11?.documentId).toBe("J506945924");
+    expect(vh11?.phone).toBe("04244125490");
+
+    const karlenis = result.customers.find((c) => c.code === "00111");
+    expect(karlenis?.documentId).toBeNull();
+    expect(karlenis?.phone).toBeNull();
   });
 });
