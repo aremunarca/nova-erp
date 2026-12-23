@@ -10,6 +10,7 @@ import {
   MessageSquareText,
   Plus,
   Search,
+  UserRound,
   Wallet,
   X,
 } from "lucide-react";
@@ -155,6 +156,25 @@ export function PendingAccountsModule() {
   const [followUpComment, setFollowUpComment] = useState("");
   const [savingFollowUp, setSavingFollowUp] = useState(false);
 
+  // Modal Ver / Editar Cliente de la deuda
+  const [customerModalId, setCustomerModalId] = useState<string | null>(null);
+  const [customerLoading, setCustomerLoading] = useState(false);
+  const [customerSaving, setCustomerSaving] = useState(false);
+  const [customerError, setCustomerError] = useState<string | null>(null);
+  const [customerStats, setCustomerStats] = useState<{
+    ordersCount: number;
+    totalSpentUsd: string;
+    lastPurchaseAt: string | null;
+  } | null>(null);
+  const [customerForm, setCustomerForm] = useState({
+    name: "",
+    documentId: "",
+    phone: "",
+    email: "",
+    address: "",
+    active: true,
+  });
+
   useEffect(() => {
     const controller = new AbortController();
     const params = new URLSearchParams({
@@ -247,6 +267,61 @@ export function PendingAccountsModule() {
   const showSuccess = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 3500);
+  };
+
+  const openCustomerModal = async (customerId: string) => {
+    setCustomerModalId(customerId);
+    setCustomerLoading(true);
+    setCustomerError(null);
+    setCustomerStats(null);
+    try {
+      const res = await fetch(`/api/customers/${customerId}`, { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "No se pudo cargar el cliente.");
+      const c = data.customer;
+      setCustomerForm({
+        name: c.name ?? "",
+        documentId: c.documentId ?? "",
+        phone: c.phone ?? "",
+        email: c.email ?? "",
+        address: c.address ?? "",
+        active: Boolean(c.active ?? true),
+      });
+      if (data.stats) {
+        setCustomerStats({
+          ordersCount: Number(data.stats.ordersCount ?? 0),
+          totalSpentUsd: String(data.stats.totalSpentUsd ?? "0.00"),
+          lastPurchaseAt: data.stats.lastPurchaseAt ?? null,
+        });
+      }
+    } catch (err) {
+      setCustomerError(err instanceof Error ? err.message : "No se pudo cargar el cliente.");
+    } finally {
+      setCustomerLoading(false);
+    }
+  };
+
+  const saveCustomer = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!customerModalId || customerSaving) return;
+    setCustomerSaving(true);
+    setCustomerError(null);
+    try {
+      const res = await fetch(`/api/customers/${customerModalId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(customerForm),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "No se pudieron guardar los datos del cliente.");
+      setCustomerModalId(null);
+      showSuccess("Datos del cliente actualizados");
+      setReloadToken((t) => t + 1);
+    } catch (err) {
+      setCustomerError(err instanceof Error ? err.message : "Error al guardar el cliente.");
+    } finally {
+      setCustomerSaving(false);
+    }
   };
 
   const openSettle = (subjectName: string, accountIds: string[], amountUsd: number) => {
@@ -604,7 +679,20 @@ export function PendingAccountsModule() {
                         {/*<td className={g.anyOverdue ? "pending-expired" : ""}>
                           {formatRemaining(g.minDays, g.anyOverdue)}
                         </td>*/}
-                        <td style={{ textAlign: "right" }}>
+                        <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                          {(() => {
+                            const groupCustomerId = g.accounts.find((a) => a.customer?.id)?.customer?.id;
+                            return groupCustomerId ? (
+                              <button
+                                className="button-secondary"
+                                onClick={() => void openCustomerModal(groupCustomerId)}
+                                style={{ marginRight: "6px", minHeight: "32px", padding: "0 10px", fontSize: "12px" }}
+                                type="button"
+                              >
+                                <UserRound size={14} /> Ver Cliente
+                              </button>
+                            ) : null;
+                          })()}
                           {openIds.length > 0 ? (
                             <button
                               className="button-pink"
@@ -651,6 +739,16 @@ export function PendingAccountsModule() {
                                     </td>
                                     <td>{acc.observations || "—"}</td>
                                     <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                                      {acc.customer && (
+                                        <button
+                                          className="button-secondary"
+                                          onClick={() => void openCustomerModal(acc.customer!.id)}
+                                          style={{ marginRight: "6px", minHeight: "30px", padding: "0 10px", fontSize: "11px" }}
+                                          type="button"
+                                        >
+                                          <UserRound size={13} /> Ver Cliente
+                                        </button>
+                                      )}
                                       {(() => {
                                         const canWa = Boolean(buildWhatsappUrl(acc.customer?.phone, "test"));
                                         return (
@@ -1175,6 +1273,166 @@ export function PendingAccountsModule() {
           </div>
         );
       })()}
+
+      {/* Modal: Ver / Editar Cliente de la deuda */}
+      {customerModalId && (
+        <div className="dialog-backdrop" onClick={() => !customerSaving && setCustomerModalId(null)}>
+          <section
+            aria-labelledby="pending-customer-title"
+            aria-modal="true"
+            className="dialog"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+          >
+            <div className="dialog-header">
+              <div>
+                <h2 id="pending-customer-title">Datos del cliente</h2>
+                <p>Consulta y actualiza la información del cliente asociado a esta deuda.</p>
+              </div>
+              <button
+                aria-label="Cerrar"
+                className="icon-button"
+                disabled={customerSaving}
+                onClick={() => setCustomerModalId(null)}
+                type="button"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {customerLoading ? (
+              <div className="dialog-body">
+                <p className="table-empty">Cargando datos del cliente...</p>
+              </div>
+            ) : (
+              <form onSubmit={saveCustomer}>
+                <div className="dialog-body">
+                  {customerStats && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexWrap: "wrap",
+                        gap: "12px",
+                        marginBottom: "14px",
+                        padding: "10px 12px",
+                        borderRadius: "10px",
+                        background: "#f8f7fb",
+                        fontSize: "12px",
+                      }}
+                    >
+                      <span>Órdenes: <strong>{customerStats.ordersCount}</strong></span>
+                      <span>Total comprado: <strong>{formatUsd(customerStats.totalSpentUsd)}</strong></span>
+                      <span>
+                        Última compra:{" "}
+                        <strong>
+                          {customerStats.lastPurchaseAt ? formatDate(customerStats.lastPurchaseAt) : "Sin órdenes"}
+                        </strong>
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="form-grid">
+                    <div className="form-field">
+                      <label>
+                        Nombre completo *
+                        <input
+                          maxLength={160}
+                          onChange={(e) => {
+                            const val = e.currentTarget.value;
+                            setCustomerForm((f) => ({ ...f, name: val }));
+                          }}
+                          required
+                          value={customerForm.name}
+                        />
+                      </label>
+                    </div>
+                    <div className="form-field">
+                      <label>
+                        Cédula / documento
+                        <input
+                          maxLength={32}
+                          onChange={(e) => {
+                            const val = e.currentTarget.value;
+                            setCustomerForm((f) => ({ ...f, documentId: val }));
+                          }}
+                          value={customerForm.documentId}
+                        />
+                      </label>
+                    </div>
+                    <div className="form-field">
+                      <label>
+                        Teléfono
+                        <input
+                          maxLength={40}
+                          onChange={(e) => {
+                            const val = e.currentTarget.value;
+                            setCustomerForm((f) => ({ ...f, phone: val }));
+                          }}
+                          value={customerForm.phone}
+                        />
+                      </label>
+                    </div>
+                    <div className="form-field">
+                      <label>
+                        Correo electrónico
+                        <input
+                          maxLength={191}
+                          onChange={(e) => {
+                            const val = e.currentTarget.value;
+                            setCustomerForm((f) => ({ ...f, email: val }));
+                          }}
+                          type="email"
+                          value={customerForm.email}
+                        />
+                      </label>
+                    </div>
+                    <div className="form-field full">
+                      <label>
+                        Dirección
+                        <textarea
+                          maxLength={255}
+                          onChange={(e) => {
+                            const val = e.currentTarget.value;
+                            setCustomerForm((f) => ({ ...f, address: val }));
+                          }}
+                          value={customerForm.address}
+                        />
+                      </label>
+                    </div>
+                    <label className="form-check">
+                      <input
+                        checked={customerForm.active}
+                        onChange={(e) => {
+                          const checked = e.currentTarget.checked;
+                          setCustomerForm((f) => ({ ...f, active: checked }));
+                        }}
+                        type="checkbox"
+                      />
+                      Cliente activo
+                    </label>
+                  </div>
+                </div>
+
+                {customerError && <p className="dialog-error" role="alert">{customerError}</p>}
+
+                <div className="dialog-actions">
+                  <button
+                    className="button-secondary"
+                    disabled={customerSaving}
+                    onClick={() => setCustomerModalId(null)}
+                    type="button"
+                  >
+                    Cerrar
+                  </button>
+                  <button className="button-primary" disabled={customerSaving} type="submit">
+                    {customerSaving ? "Guardando..." : "Guardar cambios"}
+                  </button>
+                </div>
+              </form>
+            )}
+          </section>
+        </div>
+      )}
     </section>
   );
 }
