@@ -29,6 +29,13 @@ export const pendingAccountCreateSchema = z
         (value) => Math.abs(value * 100 - Math.round(value * 100)) < 0.000001,
         "El monto admite hasta 2 decimales.",
       ),
+    documentNumber: z.string().trim().max(60).nullable().optional(),
+    issueDate: z
+      .string()
+      .trim()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, "La fecha de emisión debe tener formato AAAA-MM-DD.")
+      .nullable()
+      .optional(),
     dueDate: z
       .string()
       .trim()

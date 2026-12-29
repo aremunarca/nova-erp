@@ -31,6 +31,7 @@ export async function GET(request: Request) {
     const num = /^\d+$/.test(q) ? Number(q) : null;
     where.OR = [
       { subjectName: { contains: q } },
+      { documentNumber: { contains: q } },
       { note: { contains: q } },
       { observations: { contains: q } },
       { customer: { name: { contains: q } } },
@@ -94,6 +95,8 @@ export async function GET(request: Request) {
         paidBs: a.paidBs.toFixed(2),
         balanceUsd: a.balanceUsd.toFixed(2),
         balanceBs: a.balanceBs.toFixed(2),
+        documentNumber: a.documentNumber,
+        issueDate: a.issueDate ? a.issueDate.toISOString().slice(0, 10) : null,
         dueDate: a.dueDate ? a.dueDate.toISOString().slice(0, 10) : null,
         note: a.note,
         observations: a.observations,
@@ -175,7 +178,8 @@ export async function POST(request: Request) {
 
   try {
     const { prisma, companyId } = await getRequestTenantPrisma(request);
-    const { type, customerId, subjectName, totalUsd, dueDate, note, observations } = parsed.data;
+    const { type, customerId, subjectName, totalUsd, documentNumber, issueDate, dueDate, note, observations } =
+      parsed.data;
     if (customerId) {
       const customer = await prisma.customer.findFirst({ where: { id: customerId, active: true }, select: { id: true } });
       if (!customer) {
@@ -185,6 +189,10 @@ export async function POST(request: Request) {
 
     const totalUsdDec = new Prisma.Decimal(totalUsd.toFixed(2));
     const totalBsDec = totalUsdDec.mul(new Prisma.Decimal(bcvRate.rate)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const now = new Date();
+    const resolvedIssueDate = issueDate
+      ? new Date(`${issueDate}T00:00:00.000Z`)
+      : new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
 
     const created = await prisma.$transaction(async (tx) => {
       const nextNumber =
@@ -204,6 +212,8 @@ export async function POST(request: Request) {
           paidBs: new Prisma.Decimal(0),
           balanceUsd: totalUsdDec,
           balanceBs: totalBsDec,
+          documentNumber: documentNumber || null,
+          issueDate: resolvedIssueDate,
           dueDate: dueDate ? new Date(`${dueDate}T00:00:00.000Z`) : null,
           note: note || (type === "PAYABLE" ? "Cuenta por pagar" : "Cuenta por cobrar"),
           observations: observations || null,

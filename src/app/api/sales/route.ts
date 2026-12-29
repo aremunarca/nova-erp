@@ -481,6 +481,8 @@ export async function POST(request: Request) {
 
           const nextAccountNumber =
             ((await tx.pendingAccount.aggregate({ where: { companyId }, _max: { number: true } }))._max.number ?? 0) + 1;
+          const now = new Date();
+          const issueDateUtc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
 
           const createdAccount = await tx.pendingAccount.create({
             data: {
@@ -495,6 +497,8 @@ export async function POST(request: Request) {
               paidBs: paidBsDec,
               balanceUsd: balanceUsdDec,
               balanceBs: balanceBsDec,
+              documentNumber: `Venta #${createdSale.number}`,
+              issueDate: issueDateUtc,
               dueDate: dueDate ? new Date(`${dueDate}T00:00:00.000Z`) : null,
               note: notes || `Venta a crédito #${createdSale.number}`,
               observations: notes || null,

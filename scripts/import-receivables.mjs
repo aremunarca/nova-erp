@@ -321,11 +321,11 @@ async function main() {
 
         if (row.documentNumber) {
           const existingAccRows = await conn.query(
-            `SELECT id, customer_id, seller_id, subject_name, due_date, observations
+            `SELECT id, customer_id, seller_id, subject_name, document_number, issue_date, due_date, observations
              FROM pending_accounts
-             WHERE company_id = ? AND (observations LIKE ? OR observations LIKE ?)
+             WHERE company_id = ? AND (document_number = ? OR observations LIKE ? OR observations LIKE ?)
              LIMIT 1`,
-            [company.id, `%Doc: ${row.documentNumber} |%`, `%Doc: ${row.documentNumber}`],
+            [company.id, row.documentNumber, `%Doc: ${row.documentNumber} |%`, `%Doc: ${row.documentNumber}`],
           );
 
           if (existingAccRows.length > 0) {
@@ -335,6 +335,10 @@ async function main() {
             const nextSubjectName = hasText(existingAcc.subject_name)
               ? existingAcc.subject_name
               : row.customerName;
+            const nextDocumentNumber = hasText(existingAcc.document_number)
+              ? existingAcc.document_number
+              : row.documentNumber;
+            const nextIssueDate = existingAcc.issue_date ?? row.dueDate;
             const nextDueDate = existingAcc.due_date ?? row.dueDate;
             const nextObservations = hasText(existingAcc.observations)
               ? existingAcc.observations
@@ -344,17 +348,21 @@ async function main() {
               nextCustomerId !== existingAcc.customer_id ||
               nextSellerId !== existingAcc.seller_id ||
               nextSubjectName !== existingAcc.subject_name ||
+              nextDocumentNumber !== existingAcc.document_number ||
+              nextIssueDate !== existingAcc.issue_date ||
               nextDueDate !== existingAcc.due_date ||
               nextObservations !== existingAcc.observations
             ) {
               await conn.query(
                 `UPDATE pending_accounts
-                 SET customer_id = ?, seller_id = ?, subject_name = ?, due_date = ?, observations = ?, updated_at = NOW(3)
+                 SET customer_id = ?, seller_id = ?, subject_name = ?, document_number = ?, issue_date = ?, due_date = ?, observations = ?, updated_at = NOW(3)
                  WHERE id = ?`,
                 [
                   nextCustomerId,
                   nextSellerId,
                   nextSubjectName,
+                  nextDocumentNumber,
+                  nextIssueDate,
                   nextDueDate,
                   nextObservations,
                   existingAcc.id,
@@ -376,8 +384,8 @@ async function main() {
           `INSERT INTO pending_accounts (
             id, company_id, number, type, customer_id, seller_id, subject_name,
             status, total_usd, total_bs, paid_usd, paid_bs, balance_usd, balance_bs,
-            due_date, note, observations, created_at, updated_at
-          ) VALUES (?, ?, ?, 'RECEIVABLE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3), NOW(3))`,
+            document_number, issue_date, due_date, note, observations, created_at, updated_at
+          ) VALUES (?, ?, ?, 'RECEIVABLE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3), NOW(3))`,
           [
             newId("pnd"),
             company.id,
@@ -392,7 +400,9 @@ async function main() {
             paidBs.toFixed(2),
             row.balanceUsd.toFixed(2),
             balanceBs.toFixed(2),
-            row.dueDate,
+            row.documentNumber ?? null,
+            row.dueDate ?? null,
+            row.dueDate ?? null,
             "Importado desde Excel (CxC)",
             observations,
           ],

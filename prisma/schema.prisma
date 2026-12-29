@@ -443,13 +443,15 @@ model PendingAccount {
   totalBs     Decimal                 @map("total_bs") @db.Decimal(18, 2)
   paidUsd     Decimal                 @default(0) @map("paid_usd") @db.Decimal(14, 2)
   paidBs      Decimal                 @default(0) @map("paid_bs") @db.Decimal(18, 2)
-  balanceUsd  Decimal                 @map("balance_usd") @db.Decimal(14, 2)
-  balanceBs   Decimal                 @map("balance_bs") @db.Decimal(18, 2)
-  dueDate      DateTime?               @map("due_date") @db.Date
-  note         String?                 @db.VarChar(255)
-  observations String?                 @db.VarChar(500)
-  createdAt    DateTime                @default(now()) @map("created_at")
-  updatedAt   DateTime                @updatedAt @map("updated_at")
+  balanceUsd     Decimal                 @map("balance_usd") @db.Decimal(14, 2)
+  balanceBs      Decimal                 @map("balance_bs") @db.Decimal(18, 2)
+  documentNumber String?                 @map("document_number") @db.VarChar(60)
+  issueDate      DateTime?               @map("issue_date") @db.Date
+  dueDate        DateTime?               @map("due_date") @db.Date
+  note           String?                 @db.VarChar(255)
+  observations   String?                 @db.VarChar(500)
+  createdAt      DateTime                @default(now()) @map("created_at")
+  updatedAt      DateTime                @updatedAt @map("updated_at")
 
   company     Company                 @relation(fields: [companyId], references: [id], onDelete: Cascade)
   sale        Sale?                   @relation(fields: [saleId], references: [id], onDelete: SetNull)
@@ -463,6 +465,8 @@ model PendingAccount {
   @@index([companyId, customerId, status])
   @@index([companyId, sellerId])
   @@index([companyId, status, dueDate])
+  @@index([companyId, issueDate])
+  @@index([companyId, documentNumber])
   @@index([companyId, createdAt])
   @@map("pending_accounts")
 }

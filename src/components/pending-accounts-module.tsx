@@ -18,6 +18,11 @@ import { Fragment, useEffect, useMemo, useState, type FormEvent } from "react";
 import { SearchableSelect } from "@/components/searchable-select";
 import { ExchangeRateSelect } from "@/components/exchange-rate-select";
 import { buildPendingAccountWhatsappMessage, buildWhatsappUrl } from "@/lib/whatsapp";
+import {
+  buildAnnualReportBuffer,
+  countUndatedAccounts,
+  getAvailableYears,
+} from "@/lib/pending-accounts-excel";
 
 type PendingType = "PAYABLE" | "RECEIVABLE";
 type Currency = "USD" | "VES";
@@ -68,6 +73,8 @@ type PendingAccount = {
   paidBs: string;
   balanceUsd: string;
   balanceBs: string;
+  documentNumber: string | null;
+  issueDate: string | null;
   dueDate: string | null;
   note: string | null;
   observations: string | null;
@@ -101,6 +108,12 @@ const formatUsd = (v: string | number) =>
 
 const formatDate = (iso: string) =>
   new Date(iso).toLocaleDateString("es-VE", { day: "2-digit", month: "2-digit", year: "numeric" });
+
+const formatDateOnly = (ymd: string) => {
+  const match = ymd.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (match) return `${match[3]}/${match[2]}/${match[1]}`;
+  return formatDate(ymd);
+};
 
 function formatRemaining(days: number | null, overdue: boolean) {
   if (overdue) return "Expirado";
@@ -142,6 +155,8 @@ export function PendingAccountsModule() {
     customerId: "",
     subjectName: "",
     totalUsd: "",
+    documentNumber: "",
+    issueDate: "",
     dueDate: "",
     note: "",
     observations: "",
@@ -155,6 +170,14 @@ export function PendingAccountsModule() {
   const [followUpAccount, setFollowUpAccount] = useState<PendingAccount | null>(null);
   const [followUpComment, setFollowUpComment] = useState("");
   const [savingFollowUp, setSavingFollowUp] = useState(false);
+
+  // Modal Descargar reporte Excel
+  const [reportModalOpen, setReportModalOpen] = useState(false);
+  const [reportAccounts, setReportAccounts] = useState<PendingAccount[]>([]);
+  const [reportLoading, setReportLoading] = useState(false);
+  const [reportYear, setReportYear] = useState<number>(0);
+  const [reportIncludeAll, setReportIncludeAll] = useState(true);
+  const [exportingReport, setExportingReport] = useState(false);
 
   // Modal Ver / Editar Cliente de la deuda
   const [customerModalId, setCustomerModalId] = useState<string | null>(null);
@@ -378,6 +401,8 @@ export function PendingAccountsModule() {
       customerId: "",
       subjectName: "",
       totalUsd: "",
+      documentNumber: "",
+      issueDate: "",
       dueDate: "",
       note: "",
       observations: "",
@@ -406,6 +431,8 @@ export function PendingAccountsModule() {
           customerId: createForm.type === "RECEIVABLE" ? createForm.customerId || null : null,
           subjectName: createForm.type === "PAYABLE" ? createForm.subjectName : null,
           totalUsd: Number(createForm.totalUsd),
+          documentNumber: createForm.documentNumber || null,
+          issueDate: createForm.issueDate || null,
           dueDate: createForm.dueDate || null,
           note: createForm.note || null,
           observations: createForm.observations || null,
@@ -491,29 +518,69 @@ export function PendingAccountsModule() {
     }
   };
 
-  const downloadCsv = () => {
-    const header = ["Cuenta", "Tipo", "Asunto", "Total USD", "Abonado USD", "Saldo USD", "Vencimiento", "Observaciones", "Estado"];
-    const rows = accounts.map((a) => [
-      `#${a.number}`,
-      a.type === "RECEIVABLE" ? "Por cobrar" : "Por pagar",
-      a.subjectLabel,
-      a.totalUsd,
-      a.paidUsd,
-      a.balanceUsd,
-      a.dueDate ?? "",
-      a.observations ?? "",
-      a.overdue ? "Expirado" : a.status,
-    ]);
-    const csv = [header, ...rows]
-      .map((r) => r.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(","))
-      .join("\n");
-    const blob = new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8;" });
+  const fetchReportAccounts = async (includeAll: boolean) => {
+    setReportLoading(true);
+    try {
+      const params = new URLSearchParams({
+        type: tab,
+        hideZero: includeAll ? "false" : String(hideZero),
+        status: includeAll ? "ALL" : statusFilter,
+      });
+      if (!includeAll && q.trim()) params.set("q", q.trim());
+
+      const res = await fetch(`/api/pending-accounts?${params.toString()}`, { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "No se pudieron cargar las cuentas para el reporte.");
+
+      const loaded = (data.accounts ?? []) as PendingAccount[];
+      setReportAccounts(loaded);
+      const years = getAvailableYears(loaded);
+      const currentYear = new Date().getFullYear();
+      const nextYears = years.length > 0 ? years : [currentYear];
+      setReportYear((prev) => (prev && nextYears.includes(prev) ? prev : nextYears[0]));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error cargando datos del reporte.");
+      setReportModalOpen(false);
+    } finally {
+      setReportLoading(false);
+    }
+  };
+
+  const openReportModal = () => {
+    setReportIncludeAll(true);
+    setReportModalOpen(true);
+    void fetchReportAccounts(true);
+  };
+
+  const triggerBlobDownload = (blob: Blob, filename: string) => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `cuentas-${tab === "RECEIVABLE" ? "por-cobrar" : "por-pagar"}.csv`;
+    a.download = filename;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const reportYears = useMemo(() => getAvailableYears(reportAccounts), [reportAccounts]);
+  const reportUndatedCount = useMemo(() => countUndatedAccounts(reportAccounts), [reportAccounts]);
+
+  const confirmDownloadExcel = async () => {
+    setExportingReport(true);
+    setError(null);
+    try {
+      const prefix = `cuentas-${tab === "RECEIVABLE" ? "por-cobrar" : "por-pagar"}`;
+      const buffer = await buildAnnualReportBuffer(reportAccounts, { year: reportYear });
+      const blob = new Blob([buffer], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
+      triggerBlobDownload(blob, `${prefix}-${reportYear}.xlsx`);
+      setReportModalOpen(false);
+      showSuccess("Reporte Excel generado");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo generar el reporte Excel.");
+    } finally {
+      setExportingReport(false);
+    }
   };
 
   const isReceivable = tab === "RECEIVABLE";
@@ -537,7 +604,7 @@ export function PendingAccountsModule() {
           <h1>CUENTAS PENDIENTES</h1>
         </div>
         <div className="finance-top-actions">
-          <button className="button-secondary" onClick={downloadCsv} type="button">
+          <button className="button-secondary" onClick={openReportModal} type="button">
             <ArrowDownToLine size={15} /> Descargar reporte
           </button>
           <button className="button-primary" onClick={() => void openCreateModal()} type="button">
@@ -728,27 +795,25 @@ export function PendingAccountsModule() {
                                   <tr key={acc.id}>
                                     <td>
                                       <strong>#{acc.number}</strong>{" "}
-                                      <span>{acc.sale ? `· Venta #${acc.sale.number} (Crédito)` : acc.note ? `· ${acc.note}` : ""}</span>
+                                      <span>
+                                        {acc.documentNumber
+                                          ? `· Nota ${acc.documentNumber}`
+                                          : acc.sale
+                                            ? `· Venta #${acc.sale.number} (Crédito)`
+                                            : acc.note && acc.note !== "Importado desde Excel (CxC)"
+                                              ? `· ${acc.note}`
+                                              : ""}
+                                      </span>
                                     </td>
-                                    <td>{formatDate(acc.createdAt)}</td>
+                                    <td>{acc.issueDate ? formatDateOnly(acc.issueDate) : "Sin fecha"}</td>
                                     <td>{formatUsd(acc.totalUsd)}</td>
                                     <td>{formatUsd(acc.paidUsd)}</td>
                                     <td><strong>{formatUsd(acc.balanceUsd)}</strong></td>
                                     <td className={acc.overdue ? "pending-expired" : ""}>
-                                      {acc.dueDate ? formatDate(acc.dueDate) : "Sin fecha"}
+                                      {acc.dueDate ? formatDateOnly(acc.dueDate) : "Sin fecha"}
                                     </td>
                                     <td>{acc.observations || "—"}</td>
                                     <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
-                                      {acc.customer && (
-                                        <button
-                                          className="button-secondary"
-                                          onClick={() => void openCustomerModal(acc.customer!.id)}
-                                          style={{ marginRight: "6px", minHeight: "30px", padding: "0 10px", fontSize: "11px" }}
-                                          type="button"
-                                        >
-                                          <UserRound size={13} /> Ver Cliente
-                                        </button>
-                                      )}
                                       {(() => {
                                         const canWa = Boolean(buildWhatsappUrl(acc.customer?.phone, "test"));
                                         return (
@@ -1057,6 +1122,27 @@ export function PendingAccountsModule() {
                       type="number"
                       value={createForm.totalUsd}
                       onChange={(e) => setCreateForm((f) => ({ ...f, totalUsd: e.target.value }))}
+                    />
+                  </label>
+                </div>
+                <div className="form-field">
+                  <label>
+                    Nº de nota / documento (opcional)
+                    <input
+                      maxLength={60}
+                      placeholder="Ej.: 1-003500"
+                      value={createForm.documentNumber}
+                      onChange={(e) => setCreateForm((f) => ({ ...f, documentNumber: e.target.value }))}
+                    />
+                  </label>
+                </div>
+                <div className="form-field">
+                  <label>
+                    Fecha de emisión (opcional)
+                    <input
+                      type="date"
+                      value={createForm.issueDate}
+                      onChange={(e) => setCreateForm((f) => ({ ...f, issueDate: e.target.value }))}
                     />
                   </label>
                 </div>
@@ -1430,6 +1516,93 @@ export function PendingAccountsModule() {
                 </div>
               </form>
             )}
+          </section>
+        </div>
+      )}
+
+      {/* Modal: Descargar reporte Excel */}
+      {reportModalOpen && (
+        <div className="dialog-backdrop">
+          <section aria-modal="true" className="dialog" role="dialog">
+            <div className="dialog-header">
+              <h2>Descargar reporte Excel</h2>
+              <button
+                className="icon-button"
+                disabled={exportingReport}
+                onClick={() => setReportModalOpen(false)}
+                type="button"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="dialog-body">
+              {reportLoading ? (
+                <p style={{ color: "#6c6775", fontSize: "13px" }}>Cargando cuentas...</p>
+              ) : (
+                <div className="form-grid">
+                  <div className="form-field full">
+                    <label>
+                      Año del reporte
+                      <select
+                        onChange={(e) => setReportYear(Number(e.currentTarget.value))}
+                        value={reportYear}
+                      >
+                        {(reportYears.length > 0 ? reportYears : [reportYear || 2026]).map((yr) => (
+                          <option key={yr} value={yr}>
+                            {yr}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="form-field full">
+                    <label className="form-check">
+                      <input
+                        checked={reportIncludeAll}
+                        onChange={(e) => {
+                          const checked = e.currentTarget.checked;
+                          setReportIncludeAll(checked);
+                          void fetchReportAccounts(checked);
+                        }}
+                        type="checkbox"
+                      />
+                      Incluir cuentas pagadas y pendientes (recomendado para el Resumen Anual)
+                    </label>
+                  </div>
+                  <p style={{ gridColumn: "1 / -1", fontSize: "12px", color: "#6c6775", margin: 0 }}>
+                    El archivo Excel incluye <strong>Resumen Anual</strong> y las hojas{" "}
+                    <strong>Enero</strong> a <strong>Diciembre</strong> con la columna{" "}
+                    <strong>Agente</strong>.
+                    {reportUndatedCount > 0 && (
+                      <>
+                        {" "}
+                        Las <strong>{reportUndatedCount}</strong> cuentas sin fecha registrada se
+                        agruparán en la hoja <strong>Sin Fecha</strong> sin alterar Diciembre.
+                      </>
+                    )}
+                  </p>
+                </div>
+              )}
+            </div>
+            <div className="dialog-actions">
+              <button
+                className="button-secondary"
+                disabled={exportingReport}
+                onClick={() => setReportModalOpen(false)}
+                type="button"
+              >
+                Cancelar
+              </button>
+              <button
+                className="button-primary"
+                disabled={reportLoading || exportingReport || reportAccounts.length === 0}
+                onClick={() => void confirmDownloadExcel()}
+                type="button"
+              >
+                <ArrowDownToLine size={15} />{" "}
+                {exportingReport ? "Generando..." : "Descargar Excel"}
+              </button>
+            </div>
           </section>
         </div>
       )}

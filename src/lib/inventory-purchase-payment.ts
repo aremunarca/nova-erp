@@ -82,11 +82,12 @@ export async function applyInventoryPurchasePayment(
     ? totalUsd.mul(rateDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
     : new Prisma.Decimal(0);
 
+  const todayUtc = new Date();
+  todayUtc.setUTCHours(0, 0, 0, 0);
+
   let dueDate: Date | null = null;
   if (typeof payment.dueDays === "number" && Number.isFinite(payment.dueDays)) {
-    const today = new Date();
-    today.setUTCHours(0, 0, 0, 0);
-    dueDate = new Date(today.getTime() + payment.dueDays * 86_400_000);
+    dueDate = new Date(todayUtc.getTime() + payment.dueDays * 86_400_000);
   }
 
   const nextNumber =
@@ -106,6 +107,7 @@ export async function applyInventoryPurchasePayment(
       paidBs: new Prisma.Decimal(0),
       balanceUsd: totalUsd,
       balanceBs: totalBs,
+      issueDate: todayUtc,
       dueDate,
       note:
         payment.note ||
